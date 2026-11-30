@@ -13,6 +13,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -41,6 +42,7 @@
 #include "wifi.h"
 #include "config.h"
 #include "last_frame.h"
+#include "url_guard.h"
 
 static const char *TAG = "app_epd";
 
@@ -182,9 +184,6 @@ typedef struct {
  * queue-drop path) and a waiter timeout, so exactly one side frees the job. */
 static portMUX_TYPE s_proxyMux = portMUX_INITIALIZER_UNLOCKED;
 
-/* Sticky: next queue_render_owned copies into msg->mqtt_ack_cmd (MQTT path). */
-static char s_mqtt_ack_next[24];
-
 static QueueHandle_t s_renderQueue;
 
 /* Single panel lock: every path into the panel (render queue jobs, MQTT
@@ -201,6 +200,9 @@ static bool s_acceptJobs = true;
 static bool s_sleepHoldsLock;
 static volatile bool s_displayBusy;
 static bool s_lastDisplayOk = true;
+/* True while URL/proxy HTTP transfer runs without holding s_panelLock —
+ * sleep_prepare waits for this so wifi_stop cannot cut the socket mid-body. */
+static volatile bool s_netFetchBusy;
 
 #define EPD_COLOR_WHITE 0x11
 
@@ -422,10 +424,14 @@ static void render_task(void *arg)
                     ESP_LOGW(TAG, "url fail (%s) — restored last frame", why);
                 }
                 s_lastDisplayOk = false;
-                mqtt_publish_cmd_ack("display_url", "error", why);
+                if (msg->mqtt_ack_cmd[0]) {
+                    mqtt_publish_cmd_ack(msg->mqtt_ack_cmd, "error", why);
+                }
             } else {
                 s_lastDisplayOk = true;
-                mqtt_publish_cmd_ack("display_url", "ok", "displayed");
+                if (msg->mqtt_ack_cmd[0]) {
+                    mqtt_publish_cmd_ack(msg->mqtt_ack_cmd, "ok", "displayed");
+                }
             }
             break;
         case 7: {
@@ -498,6 +504,7 @@ static void render_task(void *arg)
                 ota_url_run(msg->url);
             } else {
                 ota_url_release("sleep pending");
+                ota_restore_runtime();
             }
             break;
         default: {
@@ -557,14 +564,6 @@ bool app_epd_last_display_ok(void)
 /* Build queue items off the caller's stack — render_msg_t embeds canvas_t
  * (~12KB with 48 items) and must never be a stack local on mqtt_cmd / HTTP
  * paths. Ownership transfers to render_task (pointer queue). */
-void app_epd_mqtt_ack_next(const char *cmd)
-{
-    if (cmd && cmd[0]) {
-        strlcpy(s_mqtt_ack_next, cmd, sizeof(s_mqtt_ack_next));
-    } else {
-        s_mqtt_ack_next[0] = '\0';
-    }
-}
 
 /* Render job messages are ~19 KB each. They used to come from the heap on
  * every job, and where a message lands decides how much contiguous PSRAM the
@@ -633,10 +632,6 @@ static int queue_render_owned(render_msg_t *msg, TickType_t wait)
     if (!msg) {
         return -3;
     }
-    if (s_mqtt_ack_next[0]) {
-        strlcpy(msg->mqtt_ack_cmd, s_mqtt_ack_next, sizeof(msg->mqtt_ack_cmd));
-        s_mqtt_ack_next[0] = '\0';
-    }
     if (!s_acceptJobs) {
         ESP_LOGW(TAG, "render rejected — sleep pending");
         render_msg_free(msg);
@@ -671,11 +666,13 @@ static void render_queue_drop_pending(const char *reason)
         /* Cloud already got "queued" — always close with an error completion. */
         const char *why = (reason && reason[0]) ? reason : "superseded";
         if (msg->kind == 5) {
-            mqtt_publish_cmd_ack("display_url", "error", why);
+            if (msg->mqtt_ack_cmd[0]) {
+                mqtt_publish_cmd_ack(msg->mqtt_ack_cmd, "error", why);
+            }
         } else if (msg->kind == 11) {
-            /* An OTA that never started: report it, then let MQTT back. */
+            /* An OTA that never started: release slot + restore LED/MQTT/sleep. */
             ota_url_release("cancelled before start");
-            mqtt_start();
+            ota_restore_runtime();
         } else if (msg->mqtt_ack_cmd[0]) {
             mqtt_publish_cmd_ack(msg->mqtt_ack_cmd, "error", why);
         }
@@ -728,7 +725,7 @@ bool app_epd_has_user_content(void)
     return s_userContent;
 }
 
-int app_epd_render_async(const espd_render_t *render)
+int app_epd_render_async(const espd_render_t *render, const char *mqtt_ack_cmd)
 {
     render_msg_t *msg = alloc_render_msg(0);
     if (!msg || !render) {
@@ -736,6 +733,9 @@ int app_epd_render_async(const espd_render_t *render)
         return -1;
     }
     msg->persist_frame = true;
+    if (mqtt_ack_cmd && mqtt_ack_cmd[0]) {
+        strlcpy(msg->mqtt_ack_cmd, mqtt_ack_cmd, sizeof(msg->mqtt_ack_cmd));
+    }
     memset(&msg->render, 0, sizeof(msg->render));
     msg->render.fg = render->fg;
     msg->render.bg = render->bg;
@@ -780,13 +780,16 @@ int app_epd_test_pattern_async(void)
     return rc;
 }
 
-int app_epd_canvas_async(const canvas_t *cv)
+int app_epd_canvas_async(const canvas_t *cv, const char *mqtt_ack_cmd)
 {
     render_msg_t *msg = alloc_render_msg(2);
     if (!msg) {
         return -1;
     }
     msg->persist_frame = true;
+    if (mqtt_ack_cmd && mqtt_ack_cmd[0]) {
+        strlcpy(msg->mqtt_ack_cmd, mqtt_ack_cmd, sizeof(msg->mqtt_ack_cmd));
+    }
     msg->canvas = *cv; /* deep copy: QR bitmaps ride inside the struct */
     /* Allow a short wait so a finishing splash does not reject the push. */
     int rc = queue_render_owned(msg, pdMS_TO_TICKS(3000));
@@ -900,7 +903,7 @@ int app_epd_last_frame_async(void)
     return queue_render_owned(msg, 0);
 }
 
-int app_epd_fill_async(unsigned char color_code)
+int app_epd_fill_async(unsigned char color_code, const char *mqtt_ack_cmd)
 {
     render_msg_t *msg = alloc_render_msg(4);
     if (!msg) {
@@ -910,21 +913,27 @@ int app_epd_fill_async(unsigned char color_code)
      * restore a blank panel and look like content was wiped. */
     msg->persist_frame = false;
     msg->fillColor = color_code;
+    if (mqtt_ack_cmd && mqtt_ack_cmd[0]) {
+        strlcpy(msg->mqtt_ack_cmd, mqtt_ack_cmd, sizeof(msg->mqtt_ack_cmd));
+    }
     return queue_render_owned(msg, 0);
 }
 
-int app_epd_url_async(const char *url)
+int app_epd_url_async(const char *url, const char *mqtt_ack_cmd)
 {
     render_msg_t *msg = alloc_render_msg(5);
     if (!msg) {
         return -1;
     }
     msg->persist_frame = true;
-    if (strlen(url) >= sizeof(msg->url)) {
+    if (!url || strlen(url) >= sizeof(msg->url)) {
         render_msg_free(msg);
         return -1;
     }
     strlcpy(msg->url, url, sizeof(msg->url));
+    if (mqtt_ack_cmd && mqtt_ack_cmd[0]) {
+        strlcpy(msg->mqtt_ack_cmd, mqtt_ack_cmd, sizeof(msg->mqtt_ack_cmd));
+    }
     int rc = queue_render_owned(msg, 0);
     if (rc == 0) {
         app_epd_note_user_content();
@@ -1031,9 +1040,11 @@ int app_epd_proxy_fetch(epd_proxy_job_t *job, int timeout_ms, char *err_out, siz
  * itself, and CDN, signed and short links all redirect. Follows up to
  * URL_MAX_REDIRECTS hops with IDF's own esp_http_client_set_redirection()
  * (relative or absolute targets, http → https; an https page cannot
- * downgrade to http). Returns ESP_OK with the final status and
- * Content-Length; *status is the 3xx itself when it could not be followed,
- * so the caller reports it exactly as it did before.
+ * downgrade to http). Each hop (initial URL and every redirect target) is
+ * checked with url_guard_allow before connect. Returns ESP_OK with the final
+ * status and Content-Length; ESP_ERR_INVALID_ARG if a hop is blocked;
+ * *status is the 3xx itself when it could not be followed, so the caller
+ * reports it exactly as it did before.
  */
 #define URL_MAX_REDIRECTS 5
 static esp_err_t url_open_follow(esp_http_client_handle_t client, int *status, long *clen)
@@ -1041,6 +1052,15 @@ static esp_err_t url_open_follow(esp_http_client_handle_t client, int *status, l
     int st = 0;
     long len = -1;
     for (int hop = 0;; hop++) {
+        char cur[512];
+        char why[40];
+        if (esp_http_client_get_url(client, cur, sizeof(cur)) != ESP_OK) {
+            cur[0] = '\0';
+        }
+        if (!url_guard_allow(cur[0] ? cur : NULL, why, sizeof(why))) {
+            ESP_LOGE(TAG, "url blocked at hop %d: %s", hop, why);
+            return ESP_ERR_INVALID_ARG;
+        }
         esp_err_t err = esp_http_client_open(client, 0);
         if (err != ESP_OK) {
             return err;
@@ -1066,7 +1086,27 @@ static void epd_proxy_download(epd_proxy_job_t *job)
         return;
     }
     ESP_LOGI(TAG, "proxy fetch %.96s%s", job->url, strlen(job->url) > 96 ? "…" : "");
+    {
+        char why[40];
+        if (!url_guard_allow(job->url, why, sizeof(why))) {
+            snprintf(job->err, sizeof(job->err), "%s", why);
+            return;
+        }
+    }
+    /* Busy before TLS teardown so sleep_prepare cannot wifi_stop mid-prepare. */
+    s_netFetchBusy = true;
+    if (!s_acceptJobs) {
+        s_netFetchBusy = false;
+        snprintf(job->err, sizeof(job->err), "sleep pending");
+        return;
+    }
     url_tls_prepare();
+    if (!s_acceptJobs) {
+        s_netFetchBusy = false;
+        url_tls_release();
+        snprintf(job->err, sizeof(job->err), "sleep pending");
+        return;
+    }
     esp_http_client_config_t cfg = {
         .url = job->url,
         .timeout_ms = 25000,
@@ -1080,14 +1120,24 @@ static void epd_proxy_download(epd_proxy_job_t *job)
                  (unsigned)esp_get_free_heap_size(),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        s_netFetchBusy = false;
         url_tls_release();
         return;
     }
     long clen = -1;
     int status = 0;
-    if (url_open_follow(client, &status, &clen) != ESP_OK) {
+    esp_err_t open_err = url_open_follow(client, &status, &clen);
+    if (open_err == ESP_ERR_INVALID_ARG) {
+        snprintf(job->err, sizeof(job->err), "url host blocked");
+        esp_http_client_cleanup(client);
+        s_netFetchBusy = false;
+        url_tls_release();
+        return;
+    }
+    if (open_err != ESP_OK) {
         snprintf(job->err, sizeof(job->err), "http open/TLS fail");
         esp_http_client_cleanup(client);
+        s_netFetchBusy = false;
         url_tls_release();
         return;
     }
@@ -1122,6 +1172,17 @@ static void epd_proxy_download(epd_proxy_job_t *job)
         }
         total += (size_t)got;
     }
+    /* Unknown Content-Length: a full buffer may be a truncated oversize body
+     * — never return that as a successful 200 preview. */
+    if (total == cap && clen <= 0) {
+        char probe[1];
+        int extra = esp_http_client_read(client, probe, 1);
+        if (extra > 0) {
+            free(body);
+            snprintf(job->err, sizeof(job->err), "file >768KB limit");
+            goto out_close;
+        }
+    }
     if (total == 0) {
         free(body);
         snprintf(job->err, sizeof(job->err), "empty download");
@@ -1146,6 +1207,7 @@ static void epd_proxy_download(epd_proxy_job_t *job)
 out_close:
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
+    s_netFetchBusy = false;
     url_tls_release();
 }
 
@@ -1399,7 +1461,24 @@ bool app_epd_sleep_prepare(int timeout_ms)
     s_acceptJobs = false;
     render_queue_drop_pending("sleep prepare");
 
-    /* 2) Wait for in-flight render/upload to release the panel, then HOLD it
+    /* 2) Wait for URL/proxy download loops (they poll s_acceptJobs) to unwind
+     * before wifi_stop — they do not hold s_panelLock during the transfer. */
+    {
+        const int64_t deadline_us =
+            (timeout_ms < 0) ? INT64_MAX
+                             : (esp_timer_get_time() + (int64_t)timeout_ms * 1000);
+        while (s_netFetchBusy) {
+            if (esp_timer_get_time() >= deadline_us) {
+                ESP_LOGW(TAG, "sleep prepare: net fetch still busy — resume jobs");
+                s_acceptJobs = true;
+                s_sleepHoldsLock = false;
+                return false;
+            }
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+    }
+
+    /* 3) Wait for in-flight render/upload to release the panel, then HOLD it
      * so mqtt_stop / wifi_stop / EPAD cut cannot race a new refresh. */
     TickType_t ticks = (timeout_ms < 0) ? portMAX_DELAY : pdMS_TO_TICKS(timeout_ms);
     if (xSemaphoreTake(s_panelLock, ticks) != pdTRUE) {
@@ -1754,6 +1833,13 @@ int epd_url_frame(const char *url)
         url_fail("sleep pending");
         return -1;
     }
+    {
+        char why[40];
+        if (!url_guard_allow(url, why, sizeof(why))) {
+            url_fail(why);
+            return -1;
+        }
+    }
     ESP_LOGI(TAG, "url frame start: %.96s%s", url ? url : "",
              (url && strlen(url) > 96) ? "…" : "");
     evtlog_event("EPD", "display_url start %.80s", url ? url : "");
@@ -1773,7 +1859,20 @@ int epd_url_frame(const char *url)
     const int64_t net_deadline = t0 + (int64_t)IMG_URL_NET_DEADLINE_MS * 1000;
     const int64_t decode_deadline = t0 + (int64_t)IMG_URL_DECODE_DEADLINE_MS * 1000;
 
+    /* Busy before TLS teardown so sleep_prepare cannot wifi_stop mid-prepare. */
+    s_netFetchBusy = true;
+    if (!s_acceptJobs) {
+        s_netFetchBusy = false;
+        url_fail("sleep pending");
+        return -1;
+    }
     url_tls_prepare();
+    if (!s_acceptJobs) {
+        s_netFetchBusy = false;
+        url_tls_release();
+        url_fail("sleep pending");
+        return -1;
+    }
     /* A JPEG or PNG body needs one contiguous PSRAM block, and a large file is
      * already on the wire while the headers are read: what gets buffered on
      * the way splits the free block (an 857 KB JPEG failed next to 1.09 MB
@@ -1793,6 +1892,7 @@ int epd_url_frame(const char *url)
     body = body_cap ? heap_caps_malloc(body_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
     if (!body) {
         url_fail("download OOM");
+        s_netFetchBusy = false;
         url_tls_release();
         return -1;
     }
@@ -1811,15 +1911,23 @@ int epd_url_frame(const char *url)
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         url_fail("http init fail");
         free(body);
+        s_netFetchBusy = false;
         url_tls_release();
         return -1;
     }
 
     long clen = -1;
     int status = 0;
-    if (url_open_follow(client, &status, &clen) != ESP_OK) {
-        url_fail("http open/TLS fail");
-        goto out;
+    {
+        esp_err_t open_err = url_open_follow(client, &status, &clen);
+        if (open_err == ESP_ERR_INVALID_ARG) {
+            url_fail("url host blocked");
+            goto out;
+        }
+        if (open_err != ESP_OK) {
+            url_fail("http open/TLS fail");
+            goto out;
+        }
     }
     if (esp_timer_get_time() > net_deadline) {
         url_fail("URL net timeout");
@@ -1981,7 +2089,10 @@ int epd_url_frame(const char *url)
     client = NULL;
     url_heap_log("tls_freed");
 
-    img_fmt_t fmt = img_sniff_format(body ? body : seg[0].p, total);
+    /* When body is NULL the bytes live in seg[]; sniff only the first
+     * segment length — total can exceed what seg[0] actually holds. */
+    img_fmt_t fmt = img_sniff_format(body ? body : seg[0].p,
+                                     body ? total : seg[0].len);
     if ((fmt == IMG_FMT_JPEG || fmt == IMG_FMT_PNG) && total > IMG_URL_IMAGE_MAX_BYTES) {
         /* No Content-Length, or an image that happens to be the raw frame
          * size: the limit also applies once the bytes are in. */
@@ -2155,6 +2266,7 @@ out:
     free(body);
     body_segs_free(seg);
     img_fb_release(fb);
+    s_netFetchBusy = false;
     url_tls_release();
     return ret;
 }

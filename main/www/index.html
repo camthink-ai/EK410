@@ -1239,8 +1239,8 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
             <div class="row"><label>URL</label><input class="ghost grow" id="imgUrl" placeholder="https://…/image.png" style="text-align:left"></div>
             <h3 class="card-sub" data-i18n="disp.fit">适应方式</h3>
             <div class="fit-pills" id="fitPills">
-              <button type="button" class="on" data-fit="cover" data-i18n="disp.fit_cover">铺满裁切</button>
-              <button type="button" data-fit="contain" data-i18n="disp.fit_contain">完整显示</button>
+              <button type="button" data-fit="cover" data-i18n="disp.fit_cover">铺满裁切</button>
+              <button type="button" class="on" data-fit="contain" data-i18n="disp.fit_contain">完整显示</button>
               <button type="button" data-fit="fill" data-i18n="disp.fit_fill">拉伸</button>
             </div>
             <div class="actions">
@@ -2608,9 +2608,20 @@ function prepEinkSample(r,g,b){
   };
   return [lift(r), lift(g), lift(b)];
 }
+/* Grey handling, the same as the firmware's dither (main/img_dither.c) and
+ * tools/frame_convert.py. Channels at most this far apart are a grey and take
+ * black or white only: with 8 a cream or grey-blue fill was a colour, and
+ * black and yellow dots over it turned a light dashboard dark and dirty.
+ * A grey at least this light (after the lift) is the paper: plain white. */
+const E6_GREY_SPREAD=32, E6_WHITE_FROM=205;
+const E6_BLACK_RGB=E6_INK[0].rgb, E6_WHITE_RGB=E6_INK[1].rgb, E6_PAPER_RGB=[255,255,255];
 /**
  * Serpentine Floyd–Steinberg with soft error limit.
  * Soft cap keeps grain under control without killing gradients (hard 100 did).
+ * Grey is decided on the picture, not on the error-corrected value: the white
+ * ink's own tint parts the channels, and a grey area judged on the corrected
+ * value drifted into the colour table within three rows. A grey's error is
+ * booked against a neutral white, so the channels stay together.
  */
 function ditherE6Buffer(buf, w, h, onPixel){
   const softCap=210;
@@ -2619,23 +2630,43 @@ function ditherE6Buffer(buf, w, h, onPixel){
     if(e<-softCap) return -softCap;
     return e;
   };
+  const n=w*h*3;
+  const src=buf.slice(0,n);            /* the picture as it came in */
+  const err=new Float32Array(n);       /* what the neighbours have sent */
   for(let y=0;y<h;y++){
     const ltr=(y%2)===0;
     for(let xi=0;xi<w;xi++){
       const x=ltr?xi:(w-1-xi);
       const p=(y*w+x)*3;
-      let r=buf[p], g=buf[p+1], b=buf[p+2];
-      [r,g,b]=prepEinkSample(r,g,b);
-      const ink=nearestE6Ink(r,g,b);
-      const [br,bg,bb]=ink.rgb;
+      const [sr,sg,sb]=prepEinkSample(src[p],src[p+1],src[p+2]);
+      let ink, er, eg, eb;
+      const sHi=Math.max(sr,sg,sb), sLo=Math.min(sr,sg,sb);
+      if(sHi-sLo<E6_GREY_SPREAD){
+        if((sr+sg+sb)/3>=E6_WHITE_FROM){
+          ink=E6_INK[1]; er=eg=eb=0;   /* the paper: nothing to diffuse */
+        }else{
+          const r=clamp8(sr+err[p]), g=clamp8(sg+err[p+1]), b=clamp8(sb+err[p+2]);
+          if(redmeanDist2(r,g,b,...E6_WHITE_RGB)<redmeanDist2(r,g,b,...E6_BLACK_RGB)){
+            ink=E6_INK[1];
+            er=soft(r-E6_PAPER_RGB[0]); eg=soft(g-E6_PAPER_RGB[1]); eb=soft(b-E6_PAPER_RGB[2]);
+          }else{
+            ink=E6_INK[0];
+            er=soft(r-E6_BLACK_RGB[0]); eg=soft(g-E6_BLACK_RGB[1]); eb=soft(b-E6_BLACK_RGB[2]);
+          }
+        }
+      }else{
+        const r=clamp8(sr+err[p]), g=clamp8(sg+err[p+1]), b=clamp8(sb+err[p+2]);
+        ink=nearestE6Ink(r,g,b);
+        const [br,bg,bb]=ink.rgb;
+        er=soft(r-br); eg=soft(g-bg); eb=soft(b-bb);
+      }
       onPixel(x,y,ink);
-      let er=soft(r-br), eg=soft(g-bg), eb=soft(b-bb);
       const diffuse=(xx,yy,w16)=>{
         if(xx<0||yy<0||xx>=w||yy>=h) return;
         const q=(yy*w+xx)*3;
-        buf[q]=clamp8(buf[q]+er*w16/16);
-        buf[q+1]=clamp8(buf[q+1]+eg*w16/16);
-        buf[q+2]=clamp8(buf[q+2]+eb*w16/16);
+        err[q]+=er*w16/16;
+        err[q+1]+=eg*w16/16;
+        err[q+2]+=eb*w16/16;
       };
       if(ltr){
         diffuse(x+1,y,7); diffuse(x-1,y+1,3); diffuse(x,y+1,5); diffuse(x+1,y+1,1);
@@ -2681,7 +2712,10 @@ function blitEinkPreview(dstCanvas, paintFull /* (ctx1600) => void */){
 
 let colorMode='eink'; /* source | eink */
 let layoutGuideOn=false;
-let imgFit='cover';
+/* Contain by default: the whole picture, with white bands where its shape
+ * differs from the panel's. Cover (the default until 1.3.11) cropped every
+ * picture that was not 4:3 — most phone photos. */
+let imgFit='contain';
 let imgBitmap=null;
 
 function syncGuideUI(){
@@ -3026,7 +3060,7 @@ function paintImageStage(ctx, w, h){
     ctx.fillStyle='#555';
     ctx.fillText(t('img.demo_sub'), 120*sx, 290*sy);
   } else if(w===PANEL_W && h===PANEL_H){
-    fitDrawImage(ctx, imgBitmap, imgFit||'cover');
+    fitDrawImage(ctx, imgBitmap, imgFit||'contain');
   } else {
     const iw=imgBitmap.width, ih=imgBitmap.height;
     let dw,dh,dx,dy;
@@ -5061,7 +5095,7 @@ async function pushImageToDevice(){
   c.width=PANEL_W; c.height=PANEL_H;
   const ctx=c.getContext('2d',{willReadFrequently:true});
   ctx.fillStyle='#fff'; ctx.fillRect(0,0,PANEL_W,PANEL_H);
-  fitDrawImage(ctx, imgBitmap, imgFit||'cover');
+  fitDrawImage(ctx, imgBitmap, imgFit||'contain');
   await uploadPanelCanvas(c);
 }
 async function pushEditorToDevice(){

@@ -87,22 +87,30 @@ static volatile bool s_telemBusy;
  * the client precisely to free internal RAM for a second TLS session, so
  * they hold the restart off until they release. */
 static uint8_t s_holdCount;
+static portMUX_TYPE s_holdMux = portMUX_INITIALIZER_UNLOCKED;
 
 void mqtt_hold(void)
 {
+    portENTER_CRITICAL(&s_holdMux);
     s_holdCount++;
+    portEXIT_CRITICAL(&s_holdMux);
 }
 
 void mqtt_release(void)
 {
+    portENTER_CRITICAL(&s_holdMux);
     if (s_holdCount) {
         s_holdCount--;
     }
+    portEXIT_CRITICAL(&s_holdMux);
 }
 
 static bool mqtt_restart_blocked(void)
 {
-    return s_holdCount > 0 || ota_busy();
+    portENTER_CRITICAL(&s_holdMux);
+    bool held = s_holdCount > 0;
+    portEXIT_CRITICAL(&s_holdMux);
+    return held || ota_busy();
 }
 
 /* A dead broker retries every 5 s and every error used to cost an evtlog line
@@ -111,7 +119,22 @@ static bool mqtt_restart_blocked(void)
 static int32_t s_lastErrType = -1;
 static int32_t s_lastErrTls = -1;
 static int64_t s_lastErrLogUs;
-static bool s_errLoggedThisAttempt;
+
+/* "disconnected" was written on every attempt whose error was throttled —
+ * again one line per 5 s, and the 48 KB log held nothing else after an hour. */
+#define MQTT_DOWN_LOG_EVERY_US (5 * 60 * 1000000LL)
+static int64_t s_lastDiscLogUs = -MQTT_DOWN_LOG_EVERY_US - 1;
+static uint32_t s_discAttempts; /* since the broker was last reached */
+
+static bool mqtt_down_should_log(void)
+{
+    int64_t now = esp_timer_get_time();
+    if (s_discAttempts == 1 || now - s_lastDiscLogUs > MQTT_DOWN_LOG_EVERY_US) {
+        s_lastDiscLogUs = now;
+        return true;
+    }
+    return false;
+}
 
 static bool mqtt_err_should_log(int32_t type, int32_t tls)
 {
@@ -140,10 +163,15 @@ static void mqtt_set_fail(const char *msg)
     strlcpy(s_lastFail, msg, sizeof(s_lastFail));
 }
 
+/* After subscribe/ACL failure, do not arm the 3 s reconnect loop until the
+ * broker config is saved again (mqtt_forget_error). */
+static bool s_subRefused;
+
 void mqtt_forget_error(void)
 {
     /* Called when a new broker config is saved: the previous attempt's
      * failure is no longer a verdict on anything. */
+    s_subRefused = false;
     mqtt_clear_fail();
 }
 #define MQTT_START_MIN_HEAP 48000
@@ -206,6 +234,10 @@ static bool publish_raw_unlocked(const char *topic, const char *json, int qos, i
         return false;
     }
     int len = (int)strlen(json);
+    if (len > 16 * 1024) {
+        /* 160 KB of preview: the ACKs must come at once, not one beacon each. */
+        wifi_radio_awake_kick();
+    }
     int msg_id = esp_mqtt_client_publish(g_MQ.client, topic, json, len, qos, retain);
     if (msg_id < 0) {
         ESP_LOGE(TAG, "publish fail topic=%s len=%d qos=%d", topic, len, qos);
@@ -495,13 +527,12 @@ static void handle_command(const char *raw, int len)
         }
     } else if (!strcasecmp(cmd, "clear")) {
         cJSON *c = cJSON_GetObjectItem(p, "color");
-        app_epd_mqtt_ack_next(cmd);
-        int rc = app_epd_fill_async(cJSON_IsString(c) ? canvas_color(c->valuestring) : 0x11);
+        int rc = app_epd_fill_async(
+            cJSON_IsString(c) ? canvas_color(c->valuestring) : 0x11, cmd);
         /* Match HTTP: accept → status "queued"; failure → "error"+token. */
         if (rc == 0) {
             mqtt_publish_cmd_ack(cmd, "queued", app_epd_queue_err(0));
         } else {
-            app_epd_mqtt_ack_next(NULL);
             mqtt_publish_cmd_ack(cmd, "error", app_epd_queue_err(rc));
         }
     } else if (!strcasecmp(cmd, "render_text")) {
@@ -530,13 +561,11 @@ static void handle_command(const char *raw, int len)
                 ESP_LOGW(TAG, "render_text truncated to %u bytes",
                          (unsigned)sizeof(render->text) - 1);
             }
-            app_epd_mqtt_ack_next(cmd);
-            int rc = app_epd_render_async(render);
+            int rc = app_epd_render_async(render, cmd);
             free(render);
             if (rc == 0) {
                 mqtt_publish_cmd_ack(cmd, "queued", app_epd_queue_err(0));
             } else {
-                app_epd_mqtt_ack_next(NULL);
                 mqtt_publish_cmd_ack(cmd, "error", app_epd_queue_err(rc));
             }
         }
@@ -549,12 +578,10 @@ static void handle_command(const char *raw, int len)
             mqtt_publish_cmd_ack(cmd, "error", err);
             free(cv);
         } else {
-            app_epd_mqtt_ack_next(cmd);
-            int rc = app_epd_canvas_async(cv);
+            int rc = app_epd_canvas_async(cv, cmd);
             if (rc == 0) {
                 mqtt_publish_cmd_ack(cmd, "queued", app_epd_queue_err(0));
             } else {
-                app_epd_mqtt_ack_next(NULL);
                 mqtt_publish_cmd_ack(cmd, "error", app_epd_queue_err(rc));
             }
             free(cv);
@@ -568,7 +595,7 @@ static void handle_command(const char *raw, int len)
         } else {
             ESP_LOGI(TAG, "display_url queued: %.80s%s", u->valuestring,
                      strlen(u->valuestring) > 80 ? "…" : "");
-            int rc = app_epd_url_async(u->valuestring);
+            int rc = app_epd_url_async(u->valuestring, cmd);
             if (rc == 0) {
                 mqtt_publish_cmd_ack(cmd, "queued", app_epd_queue_err(0));
             } else {
@@ -577,19 +604,17 @@ static void handle_command(const char *raw, int len)
         }
     } else if (!strcasecmp(cmd, "reboot")) {
         mqtt_publish_cmd_ack(cmd, "ok", "rebooting");
-        vTaskDelay(pdMS_TO_TICKS(500));
+        (void)app_epd_wait_idle(3000);
+        vTaskDelay(pdMS_TO_TICKS(200));
         esp_restart();
     } else if (!strcasecmp(cmd, "sleep_now") || !strcasecmp(cmd, "sleep")) {
         if (wifi_softap_is_up()) {
             mqtt_publish_cmd_ack(cmd, "error", "softap_busy");
+        } else if (!sleep_now_ack(cmd)) {
+            mqtt_publish_cmd_ack(cmd, "error", "sleep_failed");
         } else {
-            sleep_set_ack_cmd(cmd); /* follow-up error ack if the entry aborts */
-            if (!sleep_now()) {
-                mqtt_publish_cmd_ack(cmd, "error", "sleep_failed");
-            } else {
-                /* sleep_go waits on the panel first — MQTT still up for this ack. */
-                mqtt_publish_cmd_ack(cmd, "ok", "sleeping");
-            }
+            /* Ack bound before sleep_go spawn; publish ok while MQTT still up. */
+            mqtt_publish_cmd_ack(cmd, "ok", "sleeping");
         }
     } else if (!strcasecmp(cmd, "set_power")) {
         powerAttr_t pwr;
@@ -599,6 +624,8 @@ static void handle_command(const char *raw, int len)
         cJSON *ws = cJSON_GetObjectItem(p, "wakeSec");
         cJSON *wu = cJSON_GetObjectItem(p, "wakeUrl");
         cJSON *iq = cJSON_GetObjectItem(p, "imageQuality");
+        /* Match HTTP setPowerParam: only re-apply sleep when mode/sleepMin given. */
+        const bool policyGiven = cJSON_IsString(m) || cJSON_IsNumber(sm);
         if (cJSON_IsString(m)) {
             pwr.mode = power_mode_from_str(m->valuestring);
         }
@@ -609,6 +636,11 @@ static void handle_command(const char *raw, int len)
             pwr.wakeSec = ws->valueint;
         }
         if (cJSON_IsString(wu)) {
+            if (strlen(wu->valuestring) >= sizeof(pwr.wakeUrl)) {
+                mqtt_publish_cmd_ack(cmd, "error", "wakeUrl too long (max 191)");
+                cJSON_Delete(root);
+                return;
+            }
             strlcpy(pwr.wakeUrl, wu->valuestring, sizeof(pwr.wakeUrl));
         }
         if (cJSON_IsString(iq)) {
@@ -616,13 +648,33 @@ static void handle_command(const char *raw, int len)
         } else if (cJSON_IsNumber(iq)) {
             pwr.imageQuality = (iq->valueint == 0) ? IMG_QUALITY_SPEED : IMG_QUALITY_QUALITY;
         }
+        /* SoftAP + explicit hibernate: defer (pending) like HTTP — do not
+         * persist a mode change that then errors as softap_busy. */
+        if (policyGiven && pwr.mode == POWER_MODE_HIBERNATE && wifi_softap_is_up()) {
+            if (cfg_set_power_attr(&pwr) != ESP_OK) {
+                mqtt_publish_cmd_ack(cmd, "error", "power save failed");
+                cJSON_Delete(root);
+                return;
+            }
+            sleep_cancel();
+            sleep_set_hibernate_pending(true);
+            mqtt_publish_cmd_ack(cmd, "ok", "hibernate deferred");
+            cJSON_Delete(root);
+            return;
+        }
         if (cfg_set_power_attr(&pwr) != ESP_OK) {
             mqtt_publish_cmd_ack(cmd, "error", "power save failed");
             cJSON_Delete(root);
             return;
         }
         cfg_get_power_attr(&pwr);
-        if (pwr.mode == POWER_MODE_CYCLE) {
+        if (!policyGiven) {
+            if (pwr.mode == POWER_MODE_CYCLE && sleep_is_armed()) {
+                sleep_arm_from_config();
+            }
+            mqtt_publish_cmd_ack(cmd, "ok", power_mode_str(pwr.mode));
+        } else if (pwr.mode == POWER_MODE_CYCLE) {
+            sleep_set_hibernate_pending(false);
             if (!wifi_softap_is_up() && wifi_sta_is_connected()) {
                 sleep_arm_from_config();
             } else {
@@ -630,17 +682,14 @@ static void handle_command(const char *raw, int len)
             }
             mqtt_publish_cmd_ack(cmd, "ok", power_mode_str(pwr.mode));
         } else if (pwr.mode == POWER_MODE_HIBERNATE) {
-            if (wifi_softap_is_up()) {
-                mqtt_publish_cmd_ack(cmd, "error", "softap_busy");
+            sleep_cancel();
+            if (!sleep_now_ack(cmd)) {
+                mqtt_publish_cmd_ack(cmd, "error", "sleep_failed");
             } else {
-                sleep_set_ack_cmd(cmd);
-                if (!sleep_now()) {
-                    mqtt_publish_cmd_ack(cmd, "error", "sleep_failed");
-                } else {
-                    mqtt_publish_cmd_ack(cmd, "ok", "hibernating");
-                }
+                mqtt_publish_cmd_ack(cmd, "ok", "hibernating");
             }
         } else {
+            sleep_set_hibernate_pending(false);
             sleep_cancel();
             mqtt_publish_cmd_ack(cmd, "ok", "always");
         }
@@ -858,6 +907,8 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
             ESP_LOGE(TAG, "subscribe failed (down=%d) — destroy session", sub);
             evtlog_event("MQTT", "subscribe fail rc=%d", sub);
             mqtt_set_fail("subscribe failed");
+            /* ACL / bad topic: stop the 3 s reconnect hammer until config changes. */
+            s_subRefused = true;
             g_MQ.isConnected = false;
             /* Disconnect now; deferred stop clears client so mqtt_is_started is false. */
             if (g_MQ.client) {
@@ -867,6 +918,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
             break;
         }
         g_MQ.isConnected = true;
+        s_discAttempts = 0;
         mqtt_clear_fail();
         evtlog_event("MQTT", "connected sub=%s qos=%d", g_MQ.topicDown, qos);
         publish_status("online", 1);
@@ -877,10 +929,12 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
     }
     case MQTT_EVENT_DISCONNECTED:
         ESP_LOGW(TAG, "disconnected");
-        if (!s_errLoggedThisAttempt) {
-            evtlog_event("MQTT", "disconnected");
+        s_discAttempts++;
+        if (mqtt_down_should_log()) {
+            evtlog_event("MQTT", s_discAttempts == 1 ? "disconnected"
+                                                     : "still away after %u attempts",
+                         (unsigned)s_discAttempts);
         }
-        s_errLoggedThisAttempt = false;
         g_MQ.isConnected = false;
         rx_reset();
         break;
@@ -888,6 +942,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         ESP_LOGI(TAG, "downlink [%.*s] %d/%d", event->topic_len, event->topic,
                  event->current_data_offset + event->data_len, event->total_data_len);
         sleep_kick(); /* stay awake while platform is sending commands */
+        wifi_radio_awake_kick(); /* and answer them at full speed */
         handle_data_event(event);
         break;
     case MQTT_EVENT_ERROR:
@@ -896,10 +951,9 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
                      event->error_handle->error_type,
                      event->error_handle->esp_tls_last_esp_err,
                      event->error_handle->esp_tls_stack_err);
-            s_errLoggedThisAttempt = mqtt_err_should_log(
-                (int32_t)event->error_handle->error_type,
-                (int32_t)event->error_handle->esp_tls_last_esp_err);
-            if (s_errLoggedThisAttempt) {
+            if (mqtt_err_should_log(
+                    (int32_t)event->error_handle->error_type,
+                    (int32_t)event->error_handle->esp_tls_last_esp_err)) {
                 evtlog_event("MQTT", "error type=%d tls=0x%x",
                              event->error_handle->error_type,
                              event->error_handle->esp_tls_last_esp_err);
@@ -931,8 +985,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
             }
         } else {
             ESP_LOGE(TAG, "error (no detail)");
-            s_errLoggedThisAttempt = mqtt_err_should_log(-1, 0);
-            if (s_errLoggedThisAttempt) {
+            if (mqtt_err_should_log(-1, 0)) {
                 evtlog_event("MQTT", "error (no detail)");
             }
         }
@@ -1205,8 +1258,8 @@ static void mqtt_bringup_task(void *arg)
         }
         s_bringupPending = false;
 
-        if (wifi_ble_prov_busy() || mqtt_restart_blocked()) {
-            /* Kick was consumed; BLE exit / URL TLS / OTA release restores MQTT. */
+        if (wifi_ble_prov_busy() || mqtt_restart_blocked() || s_subRefused) {
+            /* Kick was consumed; BLE exit / OTA release / mqtt_forget_error restores. */
             continue;
         }
 
@@ -1257,16 +1310,15 @@ static void mqtt_bringup_task(void *arg)
 
         xSemaphoreTake(g_MQ.mutex, portMAX_DELAY);
         /*
-         * BLE enter can win mqtt_stop_wait() while we were coalescing heap
-         * outside this lock — re-check before allocating a client.
+         * BLE enter / OTA hold can win while we were coalescing heap outside
+         * this lock — re-check before allocating a client.
          */
-        if (wifi_ble_prov_busy()) {
+        if (wifi_ble_prov_busy() || mqtt_restart_blocked() || s_subRefused) {
             xSemaphoreGive(g_MQ.mutex);
             if (paused_httpd) {
                 wifi_httpd_resume_after_mqtt();
             }
-            ESP_LOGW(TAG, "skip start — BLE owns radio after heap wait");
-            /* BLE exit calls mqtt_start; also arm a delayed retry as belt/suspenders. */
+            ESP_LOGW(TAG, "skip start — BLE/hold/OTA/sub-refused after heap wait");
             mqtt_arm_start_retry_us(5000000ULL);
             continue;
         }
@@ -1318,6 +1370,9 @@ static void mqtt_start_retry_cb(void *arg)
 
 static void mqtt_arm_start_retry_us(uint64_t delay_us)
 {
+    if (s_subRefused) {
+        return;
+    }
     if (!s_startRetryTimer || !s_mqttInfraOk) {
         return;
     }
@@ -1352,22 +1407,18 @@ void mqtt_restore_after_temp_stop(void)
     if (!s_mqttInfraOk || mqtt_is_started()) {
         return;
     }
-    /* No broker configured: there is nothing to bring back — do not sit
-     * through five 1.2 s attempts in the caller's (httpd) task. */
+    /* No broker configured: there is nothing to bring back. */
     if (cfg_mqtt_host_empty()) {
         return;
     }
-    for (int i = 0; i < 5; i++) {
-        mqtt_start();
-        /* Give bringup a slice to clear deferred_heap / SoftAP pause. */
-        vTaskDelay(pdMS_TO_TICKS(1200));
-        if (mqtt_is_started()) {
-            return;
-        }
-        ESP_LOGW(TAG, "restore after temp stop: attempt %d/5", i + 1);
+    /* Non-blocking: SoftAP MQTT bringup pauses httpd, and httpd_stop waits
+     * for the current handler. Blocking here (uploadFrame → epd_commit) deadlocks
+     * both sides for seconds. One start attempt + retry timer is enough. */
+    mqtt_start();
+    if (!mqtt_is_started()) {
+        mqtt_kick_start_retry(200);
+        ESP_LOGW(TAG, "restore after temp stop: deferred to start-retry");
     }
-    mqtt_kick_start_retry(2000);
-    ESP_LOGE(TAG, "restore after temp stop: still down — kicked start-retry");
 }
 
 void mqtt_start(void)
@@ -1375,6 +1426,13 @@ void mqtt_start(void)
     /* SoftAP XOR BLE: never recreate the client while NimBLE owns the radio. */
     if (wifi_ble_prov_busy()) {
         ESP_LOGW(TAG, "skip start — BLE CT-Prov is up/entering");
+        if (s_startRetryTimer) {
+            esp_timer_stop(s_startRetryTimer);
+        }
+        return;
+    }
+    if (s_subRefused) {
+        ESP_LOGW(TAG, "skip start — subscribe previously refused (re-save mqtt to retry)");
         if (s_startRetryTimer) {
             esp_timer_stop(s_startRetryTimer);
         }
@@ -1434,8 +1492,10 @@ int mqtt_stop(void)
      * delayed bring-up on STA — SoftAP callers that need a quiet bind window
      * should use mqtt_restore_after_temp_stop / softap defer themselves.
      * SoftAP open / BLE enter call mqtt_start on their success paths.
+     * Do not retry after subscribe/ACL refusal until mqtt_forget_error().
      */
-    if (!wifi_ble_prov_busy() && !wifi_softap_is_up() && wifi_sta_is_connected()) {
+    if (!s_subRefused && !wifi_ble_prov_busy() && !wifi_softap_is_up() &&
+        wifi_sta_is_connected()) {
         mqtt_arm_start_retry_us(3000000ULL);
     }
     return 0;

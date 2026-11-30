@@ -203,6 +203,25 @@ static void test_grey_stays_grey(void)
     expect(img_dither_native(rgb, w, h, 1600, 1200, frame, malloc, NULL) == 0, "orange: rc");
     expect(count_ink(frame, YELLOW) > 100000 && count_ink(frame, RED) > 100000,
            "orange: mixed from yellow and red");
+    /* a cream fill, 12 apart: a grey since the spread went from 8 to 32, and
+     * light enough to be the paper — no black and yellow dots over it */
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        rgb[i * 3] = 242;
+        rgb[i * 3 + 1] = 238;
+        rgb[i * 3 + 2] = 230;
+    }
+    expect(img_dither_native(rgb, w, h, 1600, 1200, frame, malloc, NULL) == 0, "cream: rc");
+    expect(count_ink(frame, WHITE) == 1600L * 1200, "cream: plain paper, not a colour to be dotted");
+    /* a mid grey below the floor keeps its dots, and only black and white */
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        rgb[i * 3] = 185;
+        rgb[i * 3 + 1] = 183;
+        rgb[i * 3 + 2] = 180;
+    }
+    expect(img_dither_native(rgb, w, h, 1600, 1200, frame, malloc, NULL) == 0, "mid grey: rc");
+    const long mid_black = count_ink(frame, BLACK);
+    expect(mid_black + count_ink(frame, WHITE) == 1600L * 1200, "mid grey: only black and white");
+    expect(mid_black > 100000, "mid grey: still dotted, it is below the paper floor");
     free(rgb);
     free(frame);
 }
@@ -240,8 +259,7 @@ static void test_tone_of_a_gradient(void)
         }
     }
     expect(img_dither_native(rgb, w, h, 800, 600, frame, malloc, NULL) == 0, "ramp: rc");
-    int ok = 1;
-    int prev_black = -1;
+    long band_black[8];
     for (int band = 0; band < 8; band++) {
         long black = 0;
         for (int ly = 0; ly < 1200; ly++) {
@@ -249,12 +267,24 @@ static void test_tone_of_a_gradient(void)
                 black += px(frame, lx, ly) == BLACK;
             }
         }
-        if (prev_black >= 0 && black <= prev_black) {
+        band_black[band] = black;
+    }
+    int ok = 1;
+    for (int band = 1; band < 8; band++) {
+        if (band_black[band] < band_black[band - 1]) {
             ok = 0;
         }
-        prev_black = (int)black;
     }
-    expect(ok, "ramp: each band darker than the one before");
+    expect(ok, "ramp: never lighter again towards the black end");
+    /* the two lightest bands (195–255) are above the paper floor: plain white */
+    expect(band_black[0] == 0 && band_black[1] == 0, "ramp: the two lightest bands are plain paper");
+    ok = band_black[2] > 0;
+    for (int band = 3; band < 8; band++) {
+        if (band_black[band] <= band_black[band - 1]) {
+            ok = 0;
+        }
+    }
+    expect(ok, "ramp: from the third band on each band darker than the one before");
     free(rgb);
     free(frame);
 }

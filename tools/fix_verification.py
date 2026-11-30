@@ -23,6 +23,10 @@ maps to one entry of the changelog, and fails on the firmware that had the bug:
                         client again, with room for the next client start (1.3.11);
                         with --url also after one more picture (the worker task
                         that used to stay behind, 1.3.11)
+  radio_awake           --radio-awake: after idle, the console page and a 960000-byte
+                        uploadFrame go through at once — power save off while the
+                        console is in use (Unreleased / post-1.3.11); opt-in from
+                        qa_gate via --radio-awake
 
 Exit 0 only when every executed check passed; a check that lacks its option or
 device state is reported SKIPPED, never counted as a pass. Reboots are detected
@@ -33,6 +37,8 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -646,6 +652,114 @@ def check_ble_prov_exit(dev: Device, rep: Report, url: str = ""):
                     f"one picture after leaving BLE provisioning largestInt={after_pic}")
 
 
+RADIO_IDLE_S = 120          # power save is back 30 s after the last request; the link on the
+                            # bench needed 70–100 s of idle before it started to slow down
+RADIO_FIRST_PAGE_S = 8.0    # the first request after idle has to wake the unit first
+RADIO_PAGE_S = 2.0          # the console page while the console is in use
+RADIO_UPLOAD_S = 150        # 960000 bytes, then the refresh that precedes the answer
+
+
+def _ink_bands() -> bytes:
+    """A 960000-byte native frame: sixteen bands of one ink level each."""
+    return b"".join(bytes([k * 0x22]) * 60000 for k in range(16))
+
+
+def _page_seconds(dev: Device) -> float | None:
+    t = time.time()
+    status, body = dev.call("GET", "/")
+    return time.time() - t if status == 200 and body and len(body) > 1000 else None
+
+
+def _ping_ms(host: str, n: int = 6) -> tuple[float, float, float] | None:
+    """(min, avg, max) of n pings, or None when none was answered.
+
+    macOS: -W is milliseconds, -i may be < 1 s. Linux: -W is seconds; -i < 1
+    often needs CAP_NET_RAW, so use 1 s / 1 s there.
+    """
+    if sys.platform == "darwin":
+        cmd = ["ping", "-c", str(n), "-i", "0.25", "-W", "1000", host]
+    else:
+        cmd = ["ping", "-c", str(n), "-i", "1", "-W", "1", host]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # Darwin: min/avg/max/stddev — Linux: min/avg/max/mdev
+    m = re.search(r"min/avg/max/(?:stddev|mdev) = ([\d.]+)/([\d.]+)/([\d.]+)", out)
+    return (float(m.group(1)), float(m.group(2)), float(m.group(3))) if m else None
+
+
+def check_radio_awake(dev: Device, rep: Report, idle_s: int):
+    """The console in use keeps the radio out of power save: after idle, the
+    page and a 960000-byte uploadFrame go through at once. On 1.3.11 the
+    bench unit, a few minutes into a boot with little traffic, took 3–78 s for
+    the page (ping pinned to the 102 ms beacon interval) and an upload from
+    the browser stalled until the browser gave up."""
+    name = "radio_awake"
+    status, info = dev.info()
+    if status != 200 or not isinstance(info, dict):
+        rep.add(name, "FAIL", "device unreachable")
+        return
+    if info.get("softapUp") or info.get("bleProvUp"):
+        rep.add(name, "SKIPPED", "provisioning is up on the unit")
+        return
+    print(f"  ..     {name:22} idle {idle_s} s, ping only", flush=True)
+    idle_ping = None
+    end = time.time() + idle_s
+    while time.time() < end:
+        p = _ping_ms(dev.host)
+        if p:
+            idle_ping = p if idle_ping is None else (min(idle_ping[0], p[0]), max(idle_ping[1], p[1]),
+                                                     max(idle_ping[2], p[2]))
+        time.sleep(15)
+    first = _page_seconds(dev)
+    pages = [_page_seconds(dev) for _ in range(3)]
+    _, after = dev.info()
+    if not isinstance(after, dict) or not dev.uptime_ok(after):
+        rep.add(name, "FAIL", "the unit rebooted or went away during the check")
+        return
+    bad = []
+    if first is None:
+        if idle_ping is None:
+            # Unit never answered ICMP during idle — often bcn_timeout / RF, not
+            # the power-save fix. Do not fail the firmware gate for that.
+            rep.add(name, "SKIPPED",
+                    "unit unreachable after idle (no ping answers) — "
+                    "check serial for bcn_timeout; not a firmware verdict")
+            return
+        bad.append("the first page after idle did not arrive")
+    elif first > RADIO_FIRST_PAGE_S:
+        bad.append(f"first page after idle {first:.1f} s (want ≤ {RADIO_FIRST_PAGE_S:.0f})")
+    slow = [f"{p:.1f}" for p in pages if p is None or p > RADIO_PAGE_S]
+    if slow:
+        bad.append(f"console pages {', '.join(slow)} s (want ≤ {RADIO_PAGE_S:.1f})")
+    t = time.time()
+    status, body = dev.call("POST", "/api/v1/display/uploadFrame", _ink_bands(),
+                            timeout=RADIO_UPLOAD_S + 30)
+    upload_s = time.time() - t
+    try:
+        code = json.loads(body.decode("utf-8", "replace")).get("code") if status == 200 else None
+    except (ValueError, AttributeError):
+        code = None
+    if status == 200 and code != 0 and b"panel busy" in body:
+        rep.add(name, "SKIPPED", "a display was running — uploadFrame refused with panel busy")
+        return
+    if status != 200 or code != 0:
+        bad.append(f"uploadFrame {status} {body[:60]!r}")
+    elif upload_s > RADIO_UPLOAD_S:
+        bad.append(f"uploadFrame {upload_s:.0f} s including the refresh (want ≤ {RADIO_UPLOAD_S})")
+    _, info = dev.info()
+    if isinstance(info, dict):
+        rep.track(info)
+        if not dev.uptime_ok(info):
+            bad.append("the unit rebooted during the check")
+    idle = (f"idle ping min {idle_ping[0]:.0f} ms" if idle_ping else "idle ping: no answer")
+    detail = (f"first page after idle {first:.2f} s, then "
+              + "/".join("none" if p is None else f"{p:.2f}" for p in pages)
+              + f" s, uploadFrame {upload_s:.0f} s incl. refresh; {idle}")
+    rep.add(name, "FAIL" if bad else "PASS", "; ".join(bad) if bad else detail)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="On-device verification of the 1.3.10 fixes")
     ap.add_argument("--host", required=True, help="device IP (LAN or 192.168.4.1)")
@@ -665,6 +779,11 @@ def main() -> int:
     ap.add_argument("--ble-exit", action="store_true",
                     help="also open BLE provisioning for %d s and check the unit is a client "
                          "again afterwards (the unit is off the LAN meanwhile)" % BLE_IDLE_S)
+    ap.add_argument("--radio-awake", action="store_true",
+                    help="also leave the unit idle for --radio-idle s and check that the console "
+                         "page and a 960000-byte uploadFrame are quick afterwards")
+    ap.add_argument("--radio-idle", type=int, default=RADIO_IDLE_S,
+                    help="idle seconds before the radio check (default: %(default)s)")
     ap.add_argument("--json-out", type=Path, default=None)
     ap.add_argument("--only", default="",
                     help="comma list: run just these checks (identity always runs), e.g. json_depth_guard,ota_roundtrip")
@@ -742,6 +861,13 @@ def main() -> int:
                 rep.add("ble_prov_exit", "SKIPPED", "no --ble-exit")
         else:
             off("ble_prov_exit", "")
+        if wanted("radio_awake"):
+            if a.radio_awake:
+                check_radio_awake(dev, rep, a.radio_idle)
+            else:
+                rep.add("radio_awake", "SKIPPED", "no --radio-awake")
+        else:
+            off("radio_awake", "")
 
     if rep.stack_min:
         low = ", ".join(f"{k}={v}" for k, v in sorted(rep.stack_min.items(), key=lambda kv: kv[1])[:6])

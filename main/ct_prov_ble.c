@@ -51,6 +51,7 @@ typedef struct {
     uint8_t message_id;
     char *json;
     size_t json_len;
+    bool ready_response; /* true = json is already a response; just indicate */
 } ct_ble_job_t;
 
 static bool s_want_up;
@@ -168,6 +169,10 @@ static int send_indicate(uint16_t conn, const uint8_t *data, size_t len)
     }
     int rc = ble_gatts_indicate_custom(conn, s_d2c_handle, om);
     if (rc != 0) {
+        /* Indicate never started — unblock any waiter that might race. */
+        if (s_ind_done) {
+            xSemaphoreGive(s_ind_done);
+        }
         return rc;
     }
     if (s_ind_done) {
@@ -200,9 +205,15 @@ static void worker_task(void *arg)
         wifi_ble_prov_touch();
 
         char *resp = NULL;
-        esp_err_t hr = ct_prov_handle_json(job.json, (int)job.json_len, &resp);
-        free(job.json);
-        job.json = NULL;
+        esp_err_t hr = ESP_OK;
+        if (job.ready_response) {
+            resp = job.json;
+            job.json = NULL;
+        } else {
+            hr = ct_prov_handle_json(job.json, (int)job.json_len, &resp);
+            free(job.json);
+            job.json = NULL;
+        }
 
         /* Wi-Fi Rescan can drop the phone link; wait briefly for reconnect
          * before discarding the scan/config response. */
@@ -225,7 +236,7 @@ static void worker_task(void *arg)
         const char *out = resp;
         size_t out_len = resp ? strlen(resp) : 0;
         char errbuf[160];
-        if (hr == ESP_ERR_INVALID_ARG || !resp) {
+        if (!job.ready_response && (hr == ESP_ERR_INVALID_ARG || !resp)) {
             snprintf(errbuf, sizeof(errbuf),
                      "{\"id\":0,\"op\":\"protocol.error.result\",\"ok\":false,"
                      "\"error\":{\"code\":\"INVALID_MESSAGE\",\"message\":\"malformed\"}}");
@@ -233,9 +244,10 @@ static void worker_task(void *arg)
             out_len = strlen(errbuf);
         }
 
+        uint8_t kind = job.ready_response ? CT_FRAG_KIND_PROTO_ERR : CT_FRAG_KIND_RESPONSE;
         uint8_t *frames[CT_BLE_MAX_FRAMES];
         size_t lens[CT_BLE_MAX_FRAMES];
-        int n = ct_frag_slice((int)s_mtu, CT_FRAG_KIND_RESPONSE, job.message_id,
+        int n = ct_frag_slice((int)s_mtu, kind, job.message_id,
                               out, out_len, frames, lens, CT_BLE_MAX_FRAMES);
         free(resp);
         if (n < 0) {
@@ -300,6 +312,31 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
         }
         if (st == CT_FRAG_REJECTED) {
             ESP_LOGW(TAG, "rx reject: %s", s_rx.reject_reason);
+            /* Queue a PROTO_ERR indication so the peer is not left hanging.
+             * message_id from the rejected frame (assembler was reset). */
+            uint8_t mid = (om_len >= 3) ? tmp[2] : 0;
+            if (s_job_q && s_d2c_indicate) {
+                char *ej = malloc(192);
+                if (ej) {
+                    snprintf(ej, 192,
+                             "{\"id\":0,\"op\":\"protocol.error.result\",\"ok\":false,"
+                             "\"error\":{\"code\":\"FRAG_REJECTED\",\"message\":\"%s\"}}",
+                             s_rx.reject_reason[0] ? s_rx.reject_reason : "rejected");
+                    if (!s_worker) {
+                        (void)ct_prov_ble_start_worker();
+                    }
+                    ct_ble_job_t job = {
+                        .conn = conn_handle,
+                        .message_id = mid,
+                        .json = ej,
+                        .json_len = strlen(ej),
+                        .ready_response = true,
+                    };
+                    if (xQueueSend(s_job_q, &job, 0) != pdTRUE) {
+                        free(ej);
+                    }
+                }
+            }
             return 0;
         }
         /* ASSEMBLED */
@@ -323,6 +360,7 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
             .message_id = s_rx.packet.message_id,
             .json = (char *)s_rx.packet.bytes,
             .json_len = s_rx.packet.len,
+            .ready_response = false,
         };
         s_rx.packet.bytes = NULL;
         s_rx.packet.len = 0;
@@ -410,12 +448,16 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         return 0;
 
     case BLE_GAP_EVENT_NOTIFY_TX:
-        if (event->notify_tx.indication &&
-            (event->notify_tx.status == 0 || event->notify_tx.status == BLE_HS_EDONE)) {
-            /* Wait for peer confirm (EDONE); also accept status 0 as progress. */
-            if (event->notify_tx.status == BLE_HS_EDONE && s_ind_done) {
+        if (event->notify_tx.indication && s_ind_done) {
+            if (event->notify_tx.status == BLE_HS_EDONE) {
+                xSemaphoreGive(s_ind_done);
+            } else if (event->notify_tx.status != 0) {
+                /* Send failure — unblock the indicate waiter. */
+                ESP_LOGW(TAG, "indicate tx fail status=%d",
+                         event->notify_tx.status);
                 xSemaphoreGive(s_ind_done);
             }
+            /* status == 0: still in flight; wait for EDONE or error */
         }
         return 0;
 
@@ -585,13 +627,14 @@ void ct_prov_ble_stop(void)
     ble_gap_adv_stop();
     s_synced = false;
 
-    /* Let the worker finish (or drop) its current indicate before the host
-     * is torn down. It exits once s_want_up is false and the queue is empty. */
-    for (int i = 0; i < 60 && s_worker; i++) {
+    /* Worker may be blocked in wifi_sta_try_connect (BLE path ≤6 s) or a
+     * long indicate. Wait well past that before tearing NimBLE — a 3 s cap
+     * used to deinit under the worker and corrupt the stack. */
+    for (int i = 0; i < 200 && s_worker; i++) {
         vTaskDelay(pdMS_TO_TICKS(50));
     }
     if (s_worker) {
-        ESP_LOGW(TAG, "ct_ble worker still busy after 3 s — tearing NimBLE down anyway");
+        ESP_LOGW(TAG, "ct_ble worker still busy after 10 s — tearing NimBLE down anyway");
     }
 
     /* Full host/controller teardown — required so SoftAP/httpd can reclaim RAM.

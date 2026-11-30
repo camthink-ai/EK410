@@ -10,6 +10,8 @@ These guard what was wrong in 1.3.9 and is cheap to re-break:
   img_dither_exif  the dither with the EXIF orientation: all eight give the
                upright frame, byte for byte, on both grids
   frame_conv   tools/frame_convert.py writes the panel's native frame layout
+  console_dither  the console page's dither and tools/frame_convert.py treat
+               grey the same: same ink on every pixel (runs the page in node)
   qa           QA gate semantics (all-skipped is not ok, image version binding)
   web          embedded page in sync + deterministic + i18n consistent
   fonts        committed font tables well formed
@@ -78,8 +80,8 @@ def main():
         results.append(("img_dither_exif", *run_c_test(
             work, "img_dither_exif", ["img_dither.c", "tools/tests/test_img_dither_orient.c"],
             ["-lm"])))
-        for name in ("test_frame_convert.py", "test_img_dither_layout.py", "test_qa_lib.py", "test_web.py",
-                     "test_fonts.py", "test_repo.py", "test_soak_dryrun.py"):
+        for name in ("test_frame_convert.py", "test_img_dither_layout.py", "test_console_dither.py",
+                     "test_qa_lib.py", "test_web.py", "test_fonts.py", "test_repo.py", "test_soak_dryrun.py"):
             results.append((name[5:-3], *run_py_test(name, env)))
 
     width = max(len(n) for n, _, _ in results)

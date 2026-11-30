@@ -25,7 +25,7 @@
 
 ## 修复核对（candidate 档）
 
-`candidate` 档还会执行 `tools/fix_verification.py`：逐项在设备上核对本版的修复，旧固件上会报失败——深层 JSON 被拒绝、`devName` 长度限制、MQTT 密码不回传、URL 升级失败通过 `otaState` 可见**且 MQTT 随后恢复**、用待发布镜像做一次本地上传 OTA 往返。加 `--verify-url`（设备能访问的图片地址）可跑 URL 刷图压力，同时核对每轮之后 MQTT 恢复、PSRAM 不逐轮减少；加 `--verify-raw-url`（960000 字节原生帧地址）核对原生帧夹在普通图片之间也能显示——这是画质最好的路径，需要一整块约 940 KB 的 PSRAM；`--power` 额外核对 `sleepMin` 上限。`GET /api/v1/system/getDiag` 带有 `heap` 与 `stackMin`（各任务最小剩余栈，字节），每轮压力前后都读一下。ESP32-C61 在 Wi-Fi、网页服务、MQTT 都起来的稳态下，`heap.freeInt` 应保持在约 15 KB 以上，`largestInt` 在 8 KB 以上（低于 8 KB 时 MQTT 起不来）。
+`candidate` 档还会执行 `tools/fix_verification.py`：逐项在设备上核对本版的修复，旧固件上会报失败——深层 JSON 被拒绝、`devName` 长度限制、MQTT 密码不回传、URL 升级失败通过 `otaState` 可见**且 MQTT 随后恢复**、用待发布镜像做一次本地上传 OTA 往返。加 `--verify-url`（设备能访问的图片地址）可跑 URL 刷图压力，同时核对每轮之后 MQTT 恢复、PSRAM 不逐轮减少；加 `--verify-raw-url`（960000 字节原生帧地址）核对原生帧夹在普通图片之间也能显示——这是画质最好的路径，需要一整块约 940 KB 的 PSRAM；`--power` 额外核对 `sleepMin` 上限。`GET /api/v1/system/getDiag` 带有 `heap` 与 `stackMin`（各任务最小剩余栈，字节），每轮压力前后都读一下。ESP32-C61 在 Wi-Fi、网页服务、MQTT 都起来的稳态下，`heap.freeInt` 应保持在约 15 KB 以上，`largestInt` 在 8 KB 以上（低于 8 KB 时 MQTT 起不来）。`--radio-awake`（`qa_gate.py --radio-awake` 可选；在稳定设备上通过之前不进默认 candidate 门禁）让设备闲置 120 秒（`--radio-idle`），然后要求控制台第一个页面 8 秒内、随后三个各 2 秒内、一次 960000 字节的 `uploadFrame` 连刷屏 150 秒内完成：有人在用控制台时不省电（Unreleased / 1.3.11 之后）。闲置期间若 ICMP 一直无应答，该项记为 SKIPPED（常见是 `bcn_timeout` / 射频，不是固件问题）——先看串口里有没有 `bcn_timeout`。
 
 ```bash
 python3 tools/qa_gate.py --tier candidate --port PORT --host IP --mqtt-password '…' --verify-url http://PC:8000/t.png --verify-raw-url http://PC:8000/frame.bin

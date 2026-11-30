@@ -93,6 +93,7 @@ void app_main(void)
     json_mem_init();
     config_open();
     led_open();
+    battery_open();
     sleep_capture_wake_cause();
 
     /* Drop stale provisioning flags (HW reset / leftover NVS).
@@ -181,12 +182,15 @@ void app_main(void)
         /* CYCLE: bound this boot even if the AP never answers (router down,
          * wrong password) — GOT_IP later runs the normal wake path. */
         sleep_arm_offline_fallback();
+        /* Hibernate button wake with no IP yet: still return to sleep. */
+        sleep_arm_hibernate_button_resleep();
     } else {
         ESP_LOGI(TAG, "hold MAIN 2.5s=SoftAP, PAGE 2.5s=BLE (IO%d/IO%d); "
                  "MAIN+PAGE release 2.5s=power-off, 6s=factory; "
                  "deep-sleep wake reconnects only",
                  BTN_MAIN_GPIO, BTN_PAGE_GPIO);
         sleep_arm_offline_fallback();
+        sleep_arm_hibernate_button_resleep();
     }
 
     boot_clear_sleep_wake_intent();

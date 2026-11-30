@@ -57,6 +57,8 @@ static bool s_capturing;
 static uint32_t s_seq;
 static bool s_meta_valid;
 static last_frame_meta_t s_meta;
+/* Bumped under s_stream_mu by last_frame_clear(); commit aborts if epoch moved. */
+static uint32_t s_flash_epoch;
 static SemaphoreHandle_t s_stream_mu;
 static SemaphoreHandle_t s_preview_mu;
 static char *s_preview_b64;
@@ -390,6 +392,42 @@ void last_frame_init(void)
     mqtt_note_frame_changed();
 }
 
+void last_frame_clear(void)
+{
+    /* Hold s_stream_mu for the whole clear so commit_frame cannot rewrite flash
+     * after we drop RAM meta (or leave RAM valid over an erased partition). */
+    if (s_stream_mu) {
+        xSemaphoreTake(s_stream_mu, portMAX_DELAY);
+    }
+
+    s_flash_epoch++;
+    s_capturing = false;
+    s_cap_off = 0;
+    s_meta_valid = false;
+    memset(&s_meta, 0, sizeof(s_meta));
+    s_seq = 0;
+    last_frame_preview_drop();
+
+    if (s_part) {
+        esp_err_t e = esp_partition_erase_range(s_part, 0, s_part->size);
+        if (e != ESP_OK) {
+            /* Full erase failed: at least wipe the header sector so magic is gone. */
+            ESP_LOGW(TAG, "clear erase fail %s — try header sector", esp_err_to_name(e));
+            e = esp_partition_erase_range(s_part, 0, 4096);
+            if (e != ESP_OK) {
+                ESP_LOGE(TAG, "clear header erase fail %s", esp_err_to_name(e));
+            }
+        }
+        if (e == ESP_OK) {
+            ESP_LOGI(TAG, "last frame cleared");
+        }
+    }
+
+    if (s_stream_mu) {
+        xSemaphoreGive(s_stream_mu);
+    }
+}
+
 int last_frame_capture_begin(const char *source)
 {
     if (!s_part) {
@@ -457,12 +495,28 @@ static int commit_frame(void)
     hdr.ver = HDR_VER;
     hdr.frame_bytes = LAST_FRAME_BYTES;
     hdr.crc32 = crc_frame(s_cap, LAST_FRAME_BYTES);
+    /* Snapshot before the lock: if clear() bumps the epoch while we wait, abort
+     * instead of resurrecting a frame after factory reset. */
+    const uint32_t epoch = s_flash_epoch;
+    /* Hold s_stream_mu for the whole erase/write so SoftAP stream cannot race
+     * a half-erased partition (and must not clear s_meta on a false CRC). */
+    if (!s_stream_mu || xSemaphoreTake(s_stream_mu, portMAX_DELAY) != pdTRUE) {
+        ESP_LOGE(TAG, "commit: stream mutex unavailable");
+        last_frame_capture_abort();
+        return -1;
+    }
+    if (epoch != s_flash_epoch) {
+        ESP_LOGW(TAG, "commit aborted — last_frame_clear won the race");
+        xSemaphoreGive(s_stream_mu);
+        last_frame_capture_abort();
+        return -1;
+    }
     /* Every commit erases the whole 1MB partition (no wear levelling — one
      * erase cycle per sector per refresh): skip it for an identical frame. */
     if (s_meta_valid && s_meta.present && s_meta.crc32 == hdr.crc32) {
+        xSemaphoreGive(s_stream_mu);
         ESP_LOGI(TAG, "last frame unchanged (crc=0x%08lx) — flash write skipped",
                  (unsigned long)hdr.crc32);
-        /* The fetch dropped the preview; s_cap holds the same frame as flash. */
         preview_rebuild_from_native(s_cap);
         mqtt_note_frame_changed();
         last_frame_capture_abort();
@@ -479,6 +533,7 @@ static int commit_frame(void)
         ESP_LOGE(TAG, "erase fail %s", esp_err_to_name(e));
         s_meta_valid = false;
         s_meta.present = false;
+        xSemaphoreGive(s_stream_mu);
         last_frame_capture_abort();
         return -1;
     }
@@ -487,6 +542,7 @@ static int commit_frame(void)
         ESP_LOGE(TAG, "frame write fail %s", esp_err_to_name(e));
         s_meta_valid = false;
         s_meta.present = false;
+        xSemaphoreGive(s_stream_mu);
         last_frame_capture_abort();
         return -1;
     }
@@ -495,6 +551,7 @@ static int commit_frame(void)
         ESP_LOGE(TAG, "hdr write fail %s", esp_err_to_name(e));
         s_meta_valid = false;
         s_meta.present = false;
+        xSemaphoreGive(s_stream_mu);
         last_frame_capture_abort();
         return -1;
     }
@@ -506,6 +563,8 @@ static int commit_frame(void)
     s_meta.saved_us = hdr.saved_us;
     strlcpy(s_meta.source, hdr.source, sizeof(s_meta.source));
     s_meta_valid = true;
+    xSemaphoreGive(s_stream_mu);
+
     ESP_LOGI(TAG, "saved last frame seq=%u src=%s crc=0x%08lx",
              (unsigned)s_seq, s_meta.source, (unsigned long)s_meta.crc32);
     preview_rebuild_from_native(s_cap);
@@ -543,19 +602,13 @@ int last_frame_get_meta(last_frame_meta_t *out)
         return -1;
     }
     memset(out, 0, sizeof(*out));
-    if (!s_part) {
+    /* Do not call last_frame_init() here — that reallocates the MQTT preview.
+     * Meta is loaded once at boot (or updated by commit / clear). */
+    if (!s_meta_valid) {
         return -1;
     }
-    if (s_meta_valid) {
-        *out = s_meta;
-        return 0;
-    }
-    last_frame_init(); /* re-read */
-    if (s_meta_valid) {
-        *out = s_meta;
-        return 0;
-    }
-    return -1;
+    *out = s_meta;
+    return 0;
 }
 
 int last_frame_read(uint8_t *out, size_t out_len)
@@ -635,10 +688,11 @@ int last_frame_stream(last_frame_write_fn write_fn, void *ctx)
         }
     }
     if (crc != hdr.crc32) {
+        /* Do not clear s_meta here: commit holds s_stream_mu during erase/write,
+         * so a mismatch means corrupt flash, not a racing commit. Leaving meta
+         * alone avoids racing a concurrent path that already updated RAM. */
         ESP_LOGW(TAG, "stream crc mismatch 0x%08lx vs hdr 0x%08lx — discard",
                  (unsigned long)crc, (unsigned long)hdr.crc32);
-        s_meta.present = false;
-        s_meta_valid = false;
         free(buf);
         goto out;
     }

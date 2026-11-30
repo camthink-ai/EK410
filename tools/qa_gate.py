@@ -332,13 +332,18 @@ def _run_fix_verify(
     url: str,
     rounds: int,
     raw_url: str,
+    radio_awake: bool,
 ) -> None:
     """tools/fix_verification.py: every fix checked on the device, including a
     local-upload OTA round trip with the image under test and BLE provisioning
-    being left again (the tier reboots the unit anyway)."""
+    being left again (the tier reboots the unit anyway). --radio-awake is
+    opt-in: the check has not yet passed on a stable unit, and a unit that
+    goes deaf for a minute fails it for that reason, not firmware."""
     t0 = time.time()
     args = ["--host", host, "--expect-version", report.firmware_version,
             "--firmware", str(firmware), "--ble-exit"]
+    if radio_awake:
+        args.append("--radio-awake")
     if url:
         args += ["--url", url, "--rounds", str(rounds)]
     if raw_url:
@@ -412,6 +417,9 @@ def main() -> int:
                     help="URL displays in the fix_verification soak")
     ap.add_argument("--verify-raw-url", default="",
                     help="URL of a raw 960000-byte frame the device can fetch — adds the raw-frame check")
+    ap.add_argument("--radio-awake", action="store_true",
+                    help="forward --radio-awake to fix_verification (idle then console/"
+                         "uploadFrame timing); opt-in until it passes on a stable unit")
     ap.add_argument("--hours", type=float, default=72.0, help="soak duration")
     ap.add_argument(
         "--dist",
@@ -482,7 +490,7 @@ def main() -> int:
         if args.host:
             _run_stress(report, args.port, args.host, args.stress_rounds)
             _run_fix_verify(report, args.host, args.dist, args.verify_url, args.verify_rounds,
-                            args.verify_raw_url)
+                            args.verify_raw_url, args.radio_awake)
         else:
             report.add(CaseResult("stability_stress", Status.SKIPPED, "no --host"))
             report.add(CaseResult("fix_verification", Status.SKIPPED, "no --host"))

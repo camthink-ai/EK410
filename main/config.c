@@ -20,6 +20,7 @@
 #include "esp_random.h"
 
 #include "config.h"
+#include "last_frame.h"
 #include "version.h"
 
 #define TAG "-->CFG"
@@ -133,15 +134,31 @@ void cfg_get_wifi_attr(wifiAttr_t *wifi)
     nvs_close(h);
 }
 
-void cfg_set_wifi_attr(const wifiAttr_t *wifi)
+esp_err_t cfg_set_wifi_attr(const wifiAttr_t *wifi)
 {
+    if (!wifi) {
+        return ESP_ERR_INVALID_ARG;
+    }
     nvs_handle_t h;
-    ESP_ERROR_CHECK(nvs_open(NS, NVS_READWRITE, &h));
-    ESP_ERROR_CHECK(nvs_set_str(h, "ssid", wifi->ssid));
-    ESP_ERROR_CHECK(nvs_set_str(h, "pass", wifi->password));
-    ESP_ERROR_CHECK(nvs_commit(h));
+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "wifi attr open failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = nvs_set_str(h, "ssid", wifi->ssid);
+    if (err == ESP_OK) {
+        err = nvs_set_str(h, "pass", wifi->password);
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
     nvs_close(h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "wifi attr save failed: %s", esp_err_to_name(err));
+        return err;
+    }
     ESP_LOGI(TAG, "wifi attr saved (ssid=%s)", wifi->ssid);
+    return ESP_OK;
 }
 
 const char *mqtt_transport_str(int transport)
@@ -703,8 +720,9 @@ int cfg_ble_idle_sec_get(void)
     if (v < 0) {
         v = 0;
     }
-    if (v > 24 * 3600) {
-        v = 24 * 3600;
+    /* Match wifi.c PROV_WINDOW_MAX_MS (15 min) — longer values only delayed close. */
+    if (v > 15 * 60) {
+        v = 15 * 60;
     }
     return (int)v;
 }
@@ -717,6 +735,9 @@ void cfg_ble_idle_sec_set(int sec)
     }
     if (sec < 0) {
         sec = 0;
+    }
+    if (sec > 15 * 60) {
+        sec = 15 * 60;
     }
     nvs_set_i32(h, "bleidle", sec);
     nvs_commit(h);
@@ -777,6 +798,7 @@ esp_err_t cfg_factory_reset(void)
         nvs_close(h);
     }
     evtlog_clear();
+    last_frame_clear();
     evtlog_event("BOOT", "factory reset (uid preserved)");
     ESP_LOGW(TAG, "factory reset done (uid preserved)");
     return ESP_OK;

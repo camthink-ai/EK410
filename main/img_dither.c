@@ -8,13 +8,16 @@
  * a wide logo, and mid-tones turned into coarse speckle. Here the picture is
  * upsampled smoothly and dithered on a grid of up to one dot per panel pixel.
  *
- * Two things keep grey content grey. Spectra 6 has six inks and no grey, and
+ * Three things keep grey content grey. Spectra 6 has six inks and no grey, and
  * per-channel error diffusion used to pick colour inks to cancel a channel
  * error — grey text came out speckled red, yellow and blue. A near-neutral
  * pixel of the picture now only picks black or white, and its error is
- * booked against a neutral white. And the nearest-ink metric is the same
- * weighted distance as before, evaluated once into a table instead of six
- * float distances per pixel (50 µs a pixel on the C61).
+ * booked against a neutral white. "Near-neutral" is 32 apart, not 8: a cream
+ * or light grey-blue fill is a grey too (NEUTRAL_SPREAD). And a grey at
+ * least 205 light is plain paper, with no error for its neighbours
+ * (GREY_WHITE_FROM). The nearest-ink metric is the same weighted distance as
+ * before, evaluated once into a table instead of six float distances per
+ * pixel (50 µs a pixel on the C61).
  *
  * The scan runs along a logical column, which is a native line: the panel's
  * frame is column-major, so each column is dithered top to bottom (alternating
@@ -51,8 +54,15 @@ static const uint8_t kInkCode[6] = {0x0, 0x1, 0x2, 0x3, 0x5, 0x6};
 static const uint8_t kInkIndex[16] = {0, 1, 2, 3, 1, 4, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 #define INK_WHITE 0x1
 
-/* Channels differing by less than this make a grey: black or white only. */
-#define NEUTRAL_SPREAD 8
+/* Channels differing by less than this make a grey: black or white only.
+ * 8 called a cream or light grey-blue fill (channels 10–30 apart) a colour,
+ * and black and yellow dots over it turned a light dashboard dark and dirty
+ * (2026-11-30). 32 is what the console and tools/frame_convert.py use. */
+#define NEUTRAL_SPREAD 32
+/* A grey at least this light (after the lift) is the paper: plain white, and
+ * no error for its neighbours — "a few black dots" over a shadow or a light
+ * fill read as dirt on the panel. */
+#define GREY_WHITE_FROM 205
 
 /* 4 bits a channel: both tables are 8 KB together and stay in the cache. */
 #define LUT_BITS 4
@@ -277,15 +287,25 @@ int img_dither_native_o(const uint8_t *rgb, int w, int h, int orient, int grid_w
                 if (sb < s_lo) {
                     s_lo = sb;
                 }
-                const uint8_t *prgb;
-                if (s_hi - s_lo < NEUTRAL_SPREAD) {
-                    ink = nlut[idx];
-                    prgb = (ink == INK_WHITE) ? white_prep : ink_prep[0];
-                } else {
+                int er, eg, eb;
+                if (s_hi - s_lo >= NEUTRAL_SPREAD) {
+                    const uint8_t *prgb;
                     ink = lut[idx];
                     prgb = ink_prep[kInkIndex[ink]];
+                    er = r - prgb[0];
+                    eg = g - prgb[1];
+                    eb = b - prgb[2];
+                } else if ((sr + sg + sb) / 3 >= GREY_WHITE_FROM) {
+                    ink = INK_WHITE;
+                    er = eg = eb = 0;
+                } else {
+                    const uint8_t *prgb;
+                    ink = nlut[idx];
+                    prgb = (ink == INK_WHITE) ? white_prep : ink_prep[0];
+                    er = r - prgb[0];
+                    eg = g - prgb[1];
+                    eb = b - prgb[2];
                 }
-                int er = r - prgb[0], eg = g - prgb[1], eb = b - prgb[2];
                 if (er > soft_cap) {
                     er = soft_cap;
                 } else if (er < -soft_cap) {

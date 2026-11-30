@@ -14,6 +14,9 @@
 #include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/semphr.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
@@ -152,32 +155,95 @@ static void inflight_assoc_retry_arm(uint8_t reason)
 static void httpd_arm_retry(int left);
 static void httpd_wait_heap_for_start(void);
 static void wifi_led_apply_idle_state(void);
+static void softap_close_internal(void);
+
+/* Heavy SoftAP/BLE/httpd work must not run inside esp_timer: it freezes every
+ * other timer and risks overflowing the timer task stack. */
+enum {
+    WIFI_BG_AP_CLOSE = 1,
+    WIFI_BG_BLE_CLOSE = 2,
+    WIFI_BG_HTTPD_WD = 3,
+    WIFI_BG_MQTT_DEFER = 4,
+    WIFI_BG_HTTPD_RETRY = 5,
+    WIFI_BG_AP_OPEN = 6,
+    WIFI_BG_BLE_OPEN = 7,
+};
+#define WIFI_BG_STACK 6144
+#define WIFI_BG_Q_LEN 8
+static QueueHandle_t s_wifiBgQ;
+static StaticQueue_t s_wifiBgQmem;
+static uint8_t s_wifiBgQstorage[WIFI_BG_Q_LEN * sizeof(int)];
+static StackType_t s_wifiBgStack[WIFI_BG_STACK / sizeof(StackType_t)];
+static StaticTask_t s_wifiBgTcb;
+
+static void wifi_bg_post(int cmd)
+{
+    if (!s_wifiBgQ) {
+        return;
+    }
+    /* Close/open must not vanish under load — brief block; others stay async. */
+    const bool critical = (cmd == WIFI_BG_AP_CLOSE || cmd == WIFI_BG_BLE_CLOSE ||
+                           cmd == WIFI_BG_AP_OPEN || cmd == WIFI_BG_BLE_OPEN);
+    TickType_t wait = critical ? pdMS_TO_TICKS(100) : 0;
+    if (xQueueSend(s_wifiBgQ, &cmd, wait) != pdTRUE) {
+        ESP_LOGW(TAG, "wifi_bg queue full (cmd %d)", cmd);
+    }
+}
+
+static void wifi_bg_run_httpd_watchdog(void);
+static void wifi_bg_run_httpd_retry(void);
+
+static void wifi_bg_worker(void *arg)
+{
+    (void)arg;
+    int cmd;
+    while (1) {
+        if (xQueueReceive(s_wifiBgQ, &cmd, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        if (cmd == WIFI_BG_AP_CLOSE) {
+            softap_close_internal();
+        } else if (cmd == WIFI_BG_AP_OPEN) {
+            wifi_softap_open();
+        } else if (cmd == WIFI_BG_BLE_CLOSE) {
+            wifi_ble_prov_close();
+        } else if (cmd == WIFI_BG_BLE_OPEN) {
+            wifi_ble_prov_open();
+        } else if (cmd == WIFI_BG_HTTPD_WD) {
+            wifi_bg_run_httpd_watchdog();
+        } else if (cmd == WIFI_BG_MQTT_DEFER) {
+            s_softapMqttDeferPending = false;
+            if (s_bleProvUp || s_bleEntering || wifi_ble_prov_is_up()) {
+                continue;
+            }
+            if (!s_softapUp) {
+                continue;
+            }
+            if (!wifi_sta_is_connected()) {
+                ESP_LOGI(TAG, "SoftAP MQTT defer — STA offline, skip");
+                continue;
+            }
+            if (!http_server_is_up()) {
+                httpd_wait_heap_for_start();
+                http_server_start();
+                if (!http_server_is_up()) {
+                    ESP_LOGW(TAG, "SoftAP MQTT defer — httpd still down");
+                    httpd_arm_retry(20);
+                    continue;
+                }
+            }
+            ESP_LOGI(TAG, "SoftAP MQTT defer fired — start MQTT (web already bound)");
+            mqtt_start();
+        } else if (cmd == WIFI_BG_HTTPD_RETRY) {
+            wifi_bg_run_httpd_retry();
+        }
+    }
+}
 
 static void softap_mqtt_defer_cb(void *arg)
 {
     (void)arg;
-    s_softapMqttDeferPending = false;
-    if (s_bleProvUp || s_bleEntering || wifi_ble_prov_is_up()) {
-        return;
-    }
-    if (!s_softapUp) {
-        return;
-    }
-    if (!wifi_sta_is_connected()) {
-        ESP_LOGI(TAG, "SoftAP MQTT defer — STA offline, skip");
-        return;
-    }
-    if (!http_server_is_up()) {
-        httpd_wait_heap_for_start();
-        http_server_start();
-        if (!http_server_is_up()) {
-            ESP_LOGW(TAG, "SoftAP MQTT defer — httpd still down");
-            httpd_arm_retry(20);
-            return;
-        }
-    }
-    ESP_LOGI(TAG, "SoftAP MQTT defer fired — start MQTT (web already bound)");
-    mqtt_start();
+    wifi_bg_post(WIFI_BG_MQTT_DEFER);
 }
 
 static void softap_arm_mqtt_defer(void)
@@ -400,40 +466,191 @@ void wifi_led_refresh(void)
 
 static int s_throughputBoostDepth;
 
+/* Power save and LAN traffic do not get along on this cell. In
+ * WIFI_PS_MIN_MODEM the station listens around each beacon only, so every
+ * TCP round trip waits for the next one (ping == beacon interval, 102 ms on
+ * Camthink_hi) and a frame lost meanwhile waits for the TCP timer: the 75 KB
+ * console page took up to 78 s and a 960 KB upload stalled until the browser
+ * gave up. Measured on the same unit within a minute: power save off → ping
+ * 4–11 ms; back on → 30 ms after 100 s and rising. So the radio stays awake
+ * while something talks to it: every console request, each chunk of an
+ * upload, a URL fetch or OTA download, a large uplink, a downlink command.
+ * WIFI_AWAKE_HOLD_US after the last of those, power save is back. (This is
+ * not the unit's other fault — minutes in which it receives nothing at all,
+ * beacons included, with power save off as well; that one is below this
+ * layer and still open.) */
+#define WIFI_AWAKE_HOLD_US (30 * 1000 * 1000ULL)
+
+static portMUX_TYPE s_psMux = portMUX_INITIALIZER_UNLOCKED;
+static bool s_awakeHold;        /* written under s_psMux */
+static int64_t s_awakeUntilUs;  /* 0 = no hold */
+static wifi_ps_type_t s_psCur = WIFI_PS_MIN_MODEM; /* what the driver was last told */
+static esp_timer_handle_t s_awakeTimer;
+/* Serializes decide → esp_wifi_set_ps → s_psCur. A spinlock alone is not
+ * enough: set_ps cannot run under a critical section, and without this mutex
+ * a timer expiry and a kick can interleave so the timer writes MIN_MODEM
+ * after the kick already raised the hold — hold true, radio still in power
+ * save, until the next kick. */
+static SemaphoreHandle_t s_psApplyMu;
+
+/* Power save off while a fetch or an awake hold wants the radio; back on
+ * when neither does. */
+static void wifi_ps_apply(void)
+{
+    if (!s_psApplyMu) {
+        return;
+    }
+    if (xSemaphoreTake(s_psApplyMu, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+    for (;;) {
+        portENTER_CRITICAL(&s_psMux);
+        const bool fetch = s_throughputBoostDepth > 0;
+        const bool traffic = s_awakeHold;
+        portEXIT_CRITICAL(&s_psMux);
+        const wifi_ps_type_t want = (fetch || traffic) ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM;
+        if (want == s_psCur || !s_wifiStarted) {
+            break;
+        }
+        esp_err_t e = esp_wifi_set_ps(want);
+        if (e != ESP_OK) {
+            ESP_LOGW(TAG, "esp_wifi_set_ps: %s", esp_err_to_name(e));
+            /* Not what the driver has — the next kick must try again. */
+            s_psCur = (want == WIFI_PS_NONE) ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE;
+            break;
+        }
+        s_psCur = want;
+        ESP_LOGI(TAG, "power save %s", want == WIFI_PS_NONE
+                                        ? (fetch && traffic ? "off (fetch + traffic)"
+                                           : fetch             ? "off (fetch)"
+                                                               : "off (traffic)")
+                                        : "on");
+        /* Desire may have changed while set_ps ran (kick/boost under the
+         * spinlock without holding this mutex) — re-evaluate. */
+    }
+    xSemaphoreGive(s_psApplyMu);
+}
+
+static void awake_timer_cb(void *arg)
+{
+    const int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_psMux);
+    if (now < s_awakeUntilUs) {
+        portEXIT_CRITICAL(&s_psMux);
+        return; /* a newer kick moved the deadline and restarted the timer */
+    }
+    s_awakeUntilUs = 0;
+    s_awakeHold = false;
+    portEXIT_CRITICAL(&s_psMux);
+    wifi_ps_apply();
+}
+
+void wifi_radio_awake_kick(void)
+{
+    /* SoftAP-only first-provision also benefits — gate on driver started, not STA. */
+    if (!s_awakeTimer || !s_wifiStarted) {
+        return;
+    }
+    const int64_t until = esp_timer_get_time() + WIFI_AWAKE_HOLD_US;
+    portENTER_CRITICAL(&s_psMux);
+    s_awakeHold = true;
+    s_awakeUntilUs = until;
+    portEXIT_CRITICAL(&s_psMux);
+    (void)esp_timer_stop(s_awakeTimer);
+    (void)esp_timer_start_once(s_awakeTimer, WIFI_AWAKE_HOLD_US);
+    wifi_ps_apply();
+}
+
 void wifi_throughput_boost(bool enable)
 {
+    portENTER_CRITICAL(&s_psMux);
     if (enable) {
-        if (s_throughputBoostDepth++ == 0) {
-            esp_err_t e = esp_wifi_set_ps(WIFI_PS_NONE);
-            ESP_LOGI(TAG, "throughput boost ON (ps=NONE) err=%s", esp_err_to_name(e));
-        }
+        s_throughputBoostDepth++;
     } else if (s_throughputBoostDepth > 0) {
-        if (--s_throughputBoostDepth == 0) {
-            esp_err_t e = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
-            ESP_LOGI(TAG, "throughput boost OFF (ps=MIN_MODEM) err=%s", esp_err_to_name(e));
-        }
+        s_throughputBoostDepth--;
     }
+    portEXIT_CRITICAL(&s_psMux);
+    wifi_ps_apply();
+}
+
+/* Right after esp_wifi_start(): tell the driver again — whether a stop/start
+ * round trip keeps the old setting is not documented. */
+static void wifi_started_note(void)
+{
+    s_wifiStarted = true;
+    /* A value no real state has, so wifi_ps_apply() cannot skip the call. */
+    if (s_psApplyMu && xSemaphoreTake(s_psApplyMu, portMAX_DELAY) == pdTRUE) {
+        s_psCur = WIFI_PS_MAX_MODEM;
+        xSemaphoreGive(s_psApplyMu);
+    } else {
+        s_psCur = WIFI_PS_MAX_MODEM;
+    }
+    wifi_ps_apply();
+}
+
+void wifi_on_external_start(void)
+{
+    wifi_started_note();
+}
+
+void wifi_on_external_stop(void)
+{
+    if (s_awakeTimer) {
+        esp_timer_stop(s_awakeTimer);
+    }
+    portENTER_CRITICAL(&s_psMux);
+    s_awakeHold = false;
+    s_awakeUntilUs = 0;
+    portEXIT_CRITICAL(&s_psMux);
+    if (s_psApplyMu && xSemaphoreTake(s_psApplyMu, portMAX_DELAY) == pdTRUE) {
+        s_psCur = WIFI_PS_MIN_MODEM;
+        xSemaphoreGive(s_psApplyMu);
+    } else {
+        s_psCur = WIFI_PS_MIN_MODEM;
+    }
+    s_wifiStarted = false;
 }
 
 static void softap_arm_idle(void);
-static void softap_close_internal(void);
 static void ble_prov_arm_idle(void);
 static void reconnect_arm(void);
 static bool sta_apply_and_wait(const char *ssid, const char *password, int timeout_ms);
+
+/* True while a provisioning window is under its hard lifetime cap. */
+static bool prov_window_within_cap(int64_t start_us)
+{
+    return esp_timer_get_time() - start_us < (int64_t)PROV_WINDOW_MAX_MS * 1000;
+}
+
+/* Remaining ms under PROV_WINDOW_MAX_MS; 0 when the hard cap has elapsed. */
+static uint32_t prov_window_remain_ms(int64_t start_us)
+{
+    const int64_t elapsed_ms =
+        (esp_timer_get_time() - start_us) / 1000;
+    if (elapsed_ms >= (int64_t)PROV_WINDOW_MAX_MS) {
+        return 0;
+    }
+    return (uint32_t)((int64_t)PROV_WINDOW_MAX_MS - elapsed_ms);
+}
+
+/* Arm idle so HTTP/GATT touch cannot push past the 15 min hard cap. */
+static uint32_t prov_clamp_idle_ms(uint32_t want_ms, int64_t start_us)
+{
+    const uint32_t remain = prov_window_remain_ms(start_us);
+    if (remain == 0) {
+        return 1; /* fire ASAP — callback closes even with clients linked */
+    }
+    return want_ms < remain ? want_ms : remain;
+}
 
 static void softap_arm_idle(void)
 {
     if (!s_apIdleTimer || !s_softapUp) {
         return;
     }
+    const uint32_t ms = prov_clamp_idle_ms((uint32_t)SOFTAP_IDLE_MS, s_apWindowStartUs);
     esp_timer_stop(s_apIdleTimer);
-    esp_timer_start_once(s_apIdleTimer, (uint64_t)SOFTAP_IDLE_MS * 1000ULL);
-}
-
-/* True while a provisioning window is under its hard lifetime cap. */
-static bool prov_window_within_cap(int64_t start_us)
-{
-    return esp_timer_get_time() - start_us < (int64_t)PROV_WINDOW_MAX_MS * 1000;
+    esp_timer_start_once(s_apIdleTimer, (uint64_t)ms * 1000ULL);
 }
 
 static void ap_idle_timer_cb(void *arg)
@@ -442,19 +659,29 @@ static void ap_idle_timer_cb(void *arg)
     if (!s_softapUp) {
         return;
     }
-    if (s_apClients > 0 && prov_window_within_cap(s_apWindowStartUs)) {
+    if (!prov_window_within_cap(s_apWindowStartUs)) {
+        ESP_LOGI(TAG, "SoftAP hard cap %d ms — closing (clients=%d)",
+                 PROV_WINDOW_MAX_MS, s_apClients);
+        wifi_bg_post(WIFI_BG_AP_CLOSE);
+        return;
+    }
+    if (s_apClients > 0) {
         ESP_LOGI(TAG, "SoftAP idle tick — %d client(s) still joined, extending", s_apClients);
         softap_arm_idle();
         return;
     }
     ESP_LOGI(TAG, "SoftAP idle %d ms — closing (clients=%d)", SOFTAP_IDLE_MS, s_apClients);
-    softap_close_internal();
+    wifi_bg_post(WIFI_BG_AP_CLOSE);
 }
 
 static uint32_t ble_idle_ms(void)
 {
     int sec = cfg_ble_idle_sec_get();
     if (sec > 0) {
+        /* Hard cap matches PROV_WINDOW_MAX_MS — NVS/HTTP must not arm 24 h. */
+        if (sec > PROV_WINDOW_MAX_MS / 1000) {
+            sec = PROV_WINDOW_MAX_MS / 1000;
+        }
         return (uint32_t)sec * 1000u;
     }
     return (uint32_t)BLE_PROV_IDLE_MS;
@@ -465,8 +692,9 @@ static void ble_prov_arm_idle(void)
     if (!s_bleIdleTimer || !s_bleProvUp) {
         return;
     }
+    const uint32_t ms = prov_clamp_idle_ms(ble_idle_ms(), s_bleWindowStartUs);
     esp_timer_stop(s_bleIdleTimer);
-    esp_timer_start_once(s_bleIdleTimer, (uint64_t)ble_idle_ms() * 1000ULL);
+    esp_timer_start_once(s_bleIdleTimer, (uint64_t)ms * 1000ULL);
 }
 
 static void ble_idle_timer_cb(void *arg)
@@ -475,7 +703,12 @@ static void ble_idle_timer_cb(void *arg)
     if (!s_bleProvUp) {
         return;
     }
-    if (ct_prov_ble_client_connected() && prov_window_within_cap(s_bleWindowStartUs)) {
+    if (!prov_window_within_cap(s_bleWindowStartUs)) {
+        ESP_LOGI(TAG, "BLE hard cap %d ms — stop NimBLE", PROV_WINDOW_MAX_MS);
+        wifi_bg_post(WIFI_BG_BLE_CLOSE);
+        return;
+    }
+    if (ct_prov_ble_client_connected()) {
         ESP_LOGI(TAG, "BLE idle tick — GATT client linked, extending");
         ble_prov_arm_idle();
         return;
@@ -483,7 +716,7 @@ static void ble_idle_timer_cb(void *arg)
     ESP_LOGI(TAG, "BLE idle %u ms — stop NimBLE (not a fault)",
              (unsigned)ble_idle_ms());
     /* LED comes from wifi_ble_prov_close → green / blue-joining — not sticky cyan. */
-    wifi_ble_prov_close();
+    wifi_bg_post(WIFI_BG_BLE_CLOSE);
 }
 
 static void reconnect_timer_cb(void *arg)
@@ -543,6 +776,26 @@ void wifi_softap_touch(void)
     }
 }
 
+void wifi_softap_open_bg(void)
+{
+    wifi_bg_post(WIFI_BG_AP_OPEN);
+}
+
+void wifi_softap_close_bg(void)
+{
+    wifi_bg_post(WIFI_BG_AP_CLOSE);
+}
+
+void wifi_ble_prov_open_bg(void)
+{
+    wifi_bg_post(WIFI_BG_BLE_OPEN);
+}
+
+void wifi_ble_prov_close_bg(void)
+{
+    wifi_bg_post(WIFI_BG_BLE_CLOSE);
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
@@ -562,14 +815,16 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             }
         } else {
             s_staState = WIFI_STA_RECONNECTING;
-            /* SoftAP open/close itself owns LED + reconnect; ignore APSTA churn.
-             * BLE window owns cyan — do not flash blue over it. */
-            if (!s_softapUp && !s_softapOpening && !s_softapClosing &&
-                !s_bleProvUp && !s_bleEntering) {
-                led_set(LEDC_JOIN_R, LED_BLINK);
-                reconnect_arm();
-            } else if (s_bleProvUp || s_bleEntering) {
+            /* SoftAP open/close transitions own LED; once SoftAP is up, STA
+             * must still reconnect or the unit stays offline until SoftAP
+             * closes. BLE window owns cyan — do not flash blue over it. */
+            if (s_bleProvUp || s_bleEntering) {
                 led_set(LEDC_BLE_R, LED_BLINK);
+            } else if (!s_softapOpening && !s_softapClosing) {
+                if (!s_softapUp) {
+                    led_set(LEDC_JOIN_R, LED_BLINK);
+                }
+                reconnect_arm();
             }
         }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
@@ -655,9 +910,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     }
 }
 
-static void httpd_retry_timer_cb(void *arg)
+static void wifi_bg_run_httpd_retry(void)
 {
-    (void)arg;
     if (s_bleProvUp || s_bleEntering || wifi_ble_prov_is_up()) {
         return;
     }
@@ -704,9 +958,14 @@ static void httpd_retry_timer_cb(void *arg)
     }
 }
 
-static void httpd_watchdog_timer_cb(void *arg)
+static void httpd_retry_timer_cb(void *arg)
 {
     (void)arg;
+    wifi_bg_post(WIFI_BG_HTTPD_RETRY);
+}
+
+static void wifi_bg_run_httpd_watchdog(void)
+{
     if (s_bleProvUp || s_bleEntering || wifi_ble_prov_is_up()) {
         return;
     }
@@ -746,6 +1005,12 @@ static void httpd_watchdog_timer_cb(void *arg)
             }
         }
     }
+}
+
+static void httpd_watchdog_timer_cb(void *arg)
+{
+    (void)arg;
+    wifi_bg_post(WIFI_BG_HTTPD_WD);
 }
 
 static esp_err_t wifi_driver_ensure(void)
@@ -797,6 +1062,23 @@ static void wifi_driver_teardown(void)
     if (s_reconnectTimer) {
         esp_timer_stop(s_reconnectTimer);
     }
+    if (s_awakeTimer) {
+        esp_timer_stop(s_awakeTimer);
+    }
+    {
+        /* A fresh driver starts with power save on — keep s_psCur under the
+         * same mutex as wifi_ps_apply so a concurrent kick cannot race it. */
+        portENTER_CRITICAL(&s_psMux);
+        s_awakeHold = false;
+        s_awakeUntilUs = 0;
+        portEXIT_CRITICAL(&s_psMux);
+        if (s_psApplyMu && xSemaphoreTake(s_psApplyMu, portMAX_DELAY) == pdTRUE) {
+            s_psCur = WIFI_PS_MIN_MODEM;
+            xSemaphoreGive(s_psApplyMu);
+        } else {
+            s_psCur = WIFI_PS_MIN_MODEM;
+        }
+    }
     if (!s_wifiDriverUp) {
         return;
     }
@@ -836,6 +1118,12 @@ void wifi_open(void)
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL));
 
+    s_wifiBgQ = xQueueCreateStatic(WIFI_BG_Q_LEN, sizeof(int), s_wifiBgQstorage, &s_wifiBgQmem);
+    ESP_ERROR_CHECK(s_wifiBgQ ? ESP_OK : ESP_ERR_NO_MEM);
+    TaskHandle_t bg = xTaskCreateStatic(wifi_bg_worker, "wifi_bg", WIFI_BG_STACK,
+                                        NULL, 5, s_wifiBgStack, &s_wifiBgTcb);
+    ESP_ERROR_CHECK(bg ? ESP_OK : ESP_ERR_NO_MEM);
+
     const esp_timer_create_args_t idle_args = {
         .callback = ap_idle_timer_cb,
         .name = "ap_idle",
@@ -853,6 +1141,15 @@ void wifi_open(void)
         .name = "sta_recon",
     };
     ESP_ERROR_CHECK(esp_timer_create(&recon_args, &s_reconnectTimer));
+
+    s_psApplyMu = xSemaphoreCreateMutex();
+    ESP_ERROR_CHECK(s_psApplyMu ? ESP_OK : ESP_ERR_NO_MEM);
+
+    const esp_timer_create_args_t awake_args = {
+        .callback = awake_timer_cb,
+        .name = "radio_awake",
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&awake_args, &s_awakeTimer));
 
     const esp_timer_create_args_t httpd_retry_args = {
         .callback = httpd_retry_timer_cb,
@@ -876,6 +1173,17 @@ void wifi_open(void)
 
     /* Init Wi-Fi before httpd so STA buffers allocate while largest_int is high. */
     ESP_ERROR_CHECK(wifi_driver_ensure());
+}
+
+/* wifi_config_t.sta.ssid is 32 raw bytes (NUL optional). wifiAttr_t.ssid[33]
+ * holds 32 + NUL; strlcpy into sizeof==32 would truncate a full 32-byte SSID. */
+static void sta_cfg_set_ssid(wifi_config_t *wc, const char *ssid)
+{
+    size_t n = ssid ? strnlen(ssid, 32) : 0;
+    memset(wc->sta.ssid, 0, sizeof(wc->sta.ssid));
+    if (n > 0) {
+        memcpy(wc->sta.ssid, ssid, n);
+    }
 }
 
 static bool sta_apply_and_wait(const char *ssid, const char *password, int timeout_ms)
@@ -908,7 +1216,7 @@ static bool sta_apply_and_wait(const char *ssid, const char *password, int timeo
     }
 
     wifi_config_t wc = { 0 };
-    strlcpy((char *)wc.sta.ssid, ssid, sizeof(wc.sta.ssid));
+    sta_cfg_set_ssid(&wc, ssid);
     strlcpy((char *)wc.sta.password, password ? password : "", sizeof(wc.sta.password));
     /* Allow WPA2/WPA3 personal; open when no password. */
     wc.sta.threshold.authmode = password && password[0]
@@ -930,7 +1238,7 @@ static bool sta_apply_and_wait(const char *ssid, const char *password, int timeo
             s_staState = WIFI_STA_IDLE;
             return false;
         }
-        s_wifiStarted = true;
+        wifi_started_note();
     }
 
     s_staStarted = true;
@@ -979,7 +1287,7 @@ static bool sta_apply_and_wait(const char *ssid, const char *password, int timeo
     cfg_get_wifi_attr(&saved);
     if (saved.ssid[0] != '\0') {
         wifi_config_t wc = { 0 };
-        strlcpy((char *)wc.sta.ssid, saved.ssid, sizeof(wc.sta.ssid));
+        sta_cfg_set_ssid(&wc, saved.ssid);
         strlcpy((char *)wc.sta.password, saved.password, sizeof(wc.sta.password));
         wc.sta.threshold.authmode = saved.password[0] ? WIFI_AUTH_WPA_WPA2_PSK : WIFI_AUTH_OPEN;
         esp_wifi_set_config(WIFI_IF_STA, &wc);
@@ -1028,7 +1336,7 @@ bool wifi_sta_reconnect_saved(int timeout_ms)
             return false;
         }
         wifi_config_t wc = { 0 };
-        strlcpy((char *)wc.sta.ssid, wifi.ssid, sizeof(wc.sta.ssid));
+        sta_cfg_set_ssid(&wc, wifi.ssid);
         strlcpy((char *)wc.sta.password, wifi.password, sizeof(wc.sta.password));
         wc.sta.threshold.authmode = wifi.password[0] ? WIFI_AUTH_WPA_WPA2_PSK
                                                        : WIFI_AUTH_OPEN;
@@ -1042,7 +1350,7 @@ bool wifi_sta_reconnect_saved(int timeout_ms)
                 ESP_LOGE(TAG, "reconnect_saved: wifi_start failed");
                 return false;
             }
-            s_wifiStarted = true;
+            wifi_started_note();
             vTaskDelay(pdMS_TO_TICKS(120));
         }
         s_staStarted = true;
@@ -1160,11 +1468,22 @@ static void softap_present_setup_guide_if_needed(void)
     app_epd_note_system_frame();
 }
 
-/* SoftAP open aborted: undo opening state / LED, give MQTT back if the open
- * stopped it, and restore the CYCLE window the open cancelled. */
+/* SoftAP open aborted: undo opening state / LED, restore STA mode if APSTA
+ * was already applied, give MQTT back if the open stopped it, and restore
+ * the CYCLE window the open cancelled. */
 static void softap_open_abort(bool restart_mqtt)
 {
     s_softapOpening = false;
+    /* set_mode(APSTA) may have succeeded before a later step failed. */
+    if (s_staStarted || config_has_wifi()) {
+        if (esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK) {
+            if (!wifi_sta_is_connected() && config_has_wifi()) {
+                s_reconnectDelayMs = RECONNECT_MIN_MS;
+                (void)esp_wifi_connect();
+                reconnect_arm();
+            }
+        }
+    }
     wifi_led_apply_idle_state();
     if (restart_mqtt) {
         mqtt_start();
@@ -1178,6 +1497,10 @@ void wifi_softap_open(void)
         ESP_LOGI(TAG, "SoftAP already up — refresh idle timer");
         softap_arm_idle();
         led_set(LEDC_NET_R, LED_BLINK);
+        return;
+    }
+    if (s_softapOpening) {
+        ESP_LOGI(TAG, "SoftAP open already in progress — ignore");
         return;
     }
 
@@ -1259,7 +1582,7 @@ void wifi_softap_open(void)
             led_pulse(LEDC_ERR_R, 1200);
             return;
         }
-        s_wifiStarted = true;
+        wifi_started_note();
     }
 
     s_softapUp = true;
@@ -1505,7 +1828,7 @@ void wifi_ble_prov_enter(void)
     } else if (wifi_driver_ensure() == ESP_OK &&
                esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK) {
         if (!s_wifiStarted && esp_wifi_start() == ESP_OK) {
-            s_wifiStarted = true;
+            wifi_started_note();
             ESP_LOGI(TAG, "BLE warm: Wi-Fi STA idle ready for scan");
         }
     } else {
@@ -1531,13 +1854,19 @@ void wifi_ble_prov_open(void)
 
 void wifi_ble_prov_close(void)
 {
-    const bool open_ap = cfg_softap_pending_get();
+    if (s_bleProvClosing) {
+        ESP_LOGW(TAG, "BLE close already in progress — ignore re-entry");
+        return;
+    }
+    /* sleep_now/power_off closes BLE: never reopen SoftAP from a pending flag. */
+    const bool open_ap =
+        cfg_softap_pending_get() && !sleep_closing_for_entry();
     cfg_softap_pending_set(false);
     cfg_ble_prov_boot_set(false);
     cfg_ble_idle_sec_set(0); /* clear CI override */
 
+    s_bleProvClosing = true;
     if (s_bleProvUp || ct_prov_ble_is_up()) {
-        s_bleProvClosing = true;
         if (s_bleIdleTimer) {
             esp_timer_stop(s_bleIdleTimer);
         }
@@ -1546,7 +1875,6 @@ void wifi_ble_prov_close(void)
         /* Do NOT esp_bt_controller_mem_release — PAGE may re-open BLE later. */
         /* NimBLE teardown often drops STA — wait before reading link state. */
         vTaskDelay(pdMS_TO_TICKS(500));
-        s_bleProvClosing = false;
         evtlog_event("BLE", "CT-Prov stopped");
         ESP_LOGI(TAG, "BLE CT-Prov stopped — free heap %u int %u largest_int %u",
                  (unsigned)esp_get_free_heap_size(),
@@ -1582,6 +1910,7 @@ void wifi_ble_prov_close(void)
     s_wifiLeanBuffers = true;
     (void)wifi_driver_ensure();
     if (open_ap) {
+        s_bleProvClosing = false;
         evtlog_event("BLE", "exit → SoftAP pending");
         ESP_LOGI(TAG, "BLE exit — opening SoftAP (pending)");
         wifi_softap_open();
@@ -1606,6 +1935,7 @@ void wifi_ble_prov_close(void)
         }
     }
     wifi_led_apply_idle_state();
+    s_bleProvClosing = false;
     /* Hibernate saved under the window, or the CYCLE window BLE enter
      * cancelled; with no IP yet this bounds the join wait. */
     sleep_on_prov_closed();
@@ -1724,7 +2054,7 @@ int wifi_scan(wifi_scan_ap_t *out, int max, char *errBuf, int errLen)
             }
             return -1;
         }
-        s_wifiStarted = true;
+        wifi_started_note();
         vTaskDelay(pdMS_TO_TICKS(200));
     }
 

@@ -2,17 +2,23 @@
 
 Source: [github.com/camthink-ai/EK410](https://github.com/camthink-ai/EK410)
 
-Status as of firmware 1.3.11. Read this before deploying units outside a lab
+Status as of firmware 1.3.12. Read this before deploying units outside a lab
 or before the first production flash.
 
 ## What is protected
 
 - **HTTPS OTA** verifies the server certificate against the bundled CA list,
-  accepts `https://` only, and refuses a redirect down to `http://`.
+  accepts `https://` only, refuses a redirect down to `http://`, and runs
+  `url_guard` on the initial URL and every redirect hop (same SSRF policy as
+  image fetch).
 - **HTTPS image fetch** (`displayUrl`, `wakeUrl`, `proxyImage`) verifies the
   server certificate too. Plain `http://` image URLs are allowed; their
   content has no integrity protection, but decoding is bounds- and
-  size-checked.
+  size-checked. Fetch targets that are loopback / RFC1918 / CGNAT /
+  link-local / multicast / reserved literal IPs (and `localhost`) are refused,
+  including redirect hops (`url_guard`). Hostname DNS failure is fail-closed.
+- **Local and URL OTA** require the new image's `esp_app_desc_t.project_name`
+  to be `ek410` before the boot partition is switched.
 - **MQTTS** verifies by default (`tlsVerify`: bundled CAs, or a custom CA PEM).
   "Verify off" disables verification and is labelled insecure in the web UI.
 - **BLE CT-Prov** requires an encrypted link (pairing) before its GATT

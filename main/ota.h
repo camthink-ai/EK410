@@ -65,9 +65,8 @@ void ota_clear_error(void);
 void ota_confirm_running(void);
 /**
  * Pending-verify gate for a freshly booted OTA image: call when the web
- * server comes up (and once at the end of app_main). The image is confirmed
- * once the panel probe passed and the unit is reachable for recovery (web up
- * or STA online); a unit whose panel probe failed needs the web server up.
+ * server comes up (and once at the end of app_main). Confirms only when the
+ * panel probe passed AND the unit is reachable (web up or STA online).
  */
 void ota_selfcheck(bool web_up);
 

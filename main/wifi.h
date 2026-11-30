@@ -53,6 +53,12 @@ void wifi_softap_close(void);
 bool wifi_softap_is_up(void);
 /* Call from HTTP handlers while SoftAP is up to postpone idle auto-close. */
 void wifi_softap_touch(void);
+/** Queue SoftAP/BLE open/close on wifi_bg — never call the sync APIs from an
+ *  httpd worker (stop waits for the handler → deadlock). */
+void wifi_softap_open_bg(void);
+void wifi_softap_close_bg(void);
+void wifi_ble_prov_open_bg(void);
+void wifi_ble_prov_close_bg(void);
 
 /**
  * On-demand BLE CT-Prov window (PAGE hold). Mutually exclusive with SoftAP
@@ -116,6 +122,22 @@ void wifi_clear_last_error(void);
  * Call with true before the transfer, false when done. Nested calls are counted.
  */
 void wifi_throughput_boost(bool enable);
+
+/**
+ * Something is talking to the unit (console request, upload chunk, large
+ * uplink, downlink command): keep the radio out of power save for 30 s from
+ * the latest call. In modem sleep each TCP round trip waits for the next
+ * beacon and a lost one for the TCP timer. Cheap: call it per request.
+ */
+void wifi_radio_awake_kick(void);
+
+/**
+ * Resync power-save state after an external esp_wifi_start() (e.g. sleep abort
+ * that stopped the driver without going through wifi.c).
+ */
+void wifi_on_external_start(void);
+/** Mark the driver stopped after an external esp_wifi_stop() (e.g. sleep_go). */
+void wifi_on_external_stop(void);
 
 #define WIFI_SCAN_MAX 24
 

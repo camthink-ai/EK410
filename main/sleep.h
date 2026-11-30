@@ -38,25 +38,32 @@ void sleep_on_sta_online(void);
 /* CYCLE: bound this boot even when STA never gets an IP (router down, wrong
  * password). Arms the window now; a later GOT_IP runs the normal wake path. */
 void sleep_arm_offline_fallback(void);
+/* HIBERNATE + GPIO (not timer) wake: arm wakeSec one-shot → sleep_now().
+ * SoftAP/BLE cancel via sleep_cancel(); timer cb aborts if prov is up. */
+void sleep_arm_hibernate_button_resleep(void);
 /* A SoftAP / BLE window just closed: re-arm CYCLE, bound an offline boot,
  * and run a hibernate that was saved while the window was up. */
 void sleep_on_prov_closed(void);
 /* Remember mode=hibernate saved while it could not run (SoftAP up / no STA);
  * the next sleep_on_sta_online() / sleep_on_prov_closed() enters it. */
 void sleep_set_hibernate_pending(bool on);
-/* MQTT cmd that owns the next sleep_now(): if that entry aborts, it gets a
- * follow-up error ack. Timer-driven entries never ack. */
+/* Bind follow-up error ack only while an entry is in flight (s_entering). */
 void sleep_set_ack_cmd(const char *cmd);
 void sleep_cancel(void);
 /* Refresh the CYCLE wake window (MQTT downlink / user activity). */
 void sleep_kick(void);
-/* Enter deep sleep now. SoftAP/BLE closed first. Wakes: MAIN, PAGE, or timer.
+/* Enter deep sleep now. SoftAP refused; BLE closed first. Wakes: MAIN/PAGE/timer.
  * Returns false if SoftAP is up, already entering, or task spawn failed. */
 bool sleep_now(void);
-/* Front-panel power-off: same teardown as sleep_now, but only MAIN can wake
- * (PAGE is ignored until the next normal sleep). Panel image is kept. */
+/* Like sleep_now(), but binds ack_cmd before spawning sleep_go so aborts can
+ * follow up. Caller should publish ok only after this returns true. */
+bool sleep_now_ack(const char *ack_cmd);
+/* Front-panel power-off: closes SoftAP if up, then same teardown as sleep_now,
+ * but only MAIN can wake. Panel image is kept. */
 bool sleep_power_off(void);
 bool sleep_is_armed(void);
+/* True while sleep_now/power_off is closing BLE — SoftAP must not reopen. */
+bool sleep_closing_for_entry(void);
 
 #ifdef __cplusplus
 }

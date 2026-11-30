@@ -6,6 +6,15 @@
  * Full-partition erase only on compact (over capacity) or clear — not on
  * download or every N lines. Download snapshots under the mutex then sends
  * outside the lock so slow HTTP clients do not block evtlog_event().
+ *
+ * What a flood costs the flash: a broker that stayed away used to write one
+ * line every 5 s, and once the log was full every one of them erased and
+ * rewrote all 64 KB — a sector's 100 000 erase cycles in under six days.
+ * A compaction now leaves a quarter of the cap free and runs at most every
+ * half an hour, events that arrive meanwhile are counted, not written; the
+ * header sector is rewritten at most every five minutes (or every 256
+ * events) — lines written after the last header persist are recovered at
+ * boot by recover_length().
  */
 #include <stdio.h>
 #include <stdarg.h>
@@ -50,11 +59,21 @@ static SemaphoreHandle_t s_mu;
 static uint32_t s_bytes;
 static uint32_t s_seq;
 static uint32_t s_hdr_dirty; /* appends since last persist_hdr */
+static int64_t s_hdr_persist_us; /* last persist_hdr; 0 = none this boot */
+static int64_t s_compact_us;     /* last full rewrite; 0 = none this boot */
+static uint32_t s_dropped_full;  /* events not written: full again too soon */
 static bool s_ready;
 static bool s_sntp_started;
 static bool s_time_ok;
 
 #define HDR_PERSIST_EVERY 8
+/* Each header persist erases sector 0: rare events keep "every 8", a flood
+ * gets at most one per 5 min (or per 256 lines). */
+#define HDR_PERSIST_MIN_INTERVAL_US (5 * 60 * 1000000LL)
+#define HDR_PERSIST_MAX_DIRTY 256
+/* A compaction that frees one line made the next event compact again. */
+#define EVTLOG_COMPACT_HEADROOM (EVTLOG_CAP_BYTES / 4)
+#define EVTLOG_COMPACT_MIN_INTERVAL_US (30 * 60 * 1000000LL)
 
 static bool wall_time_ok(time_t *out)
 {
@@ -144,6 +163,12 @@ static int rewrite_payload(const char *payload, size_t len, uint32_t seq)
     if (esp_partition_erase_range(s_part, 0, s_part->size) != ESP_OK) {
         return -1;
     }
+    /* Body first, then header — header is the commit; a power loss mid-body
+     * leaves a blank/erased header rather than a lying byte count. */
+    if (len > 0 &&
+        esp_partition_write(s_part, HDR_SIZE, payload, len) != ESP_OK) {
+        return -1;
+    }
     evtlog_hdr_t hdr = { 0 };
     memcpy(hdr.magic, HDR_MAGIC, 4);
     hdr.ver = HDR_VER;
@@ -152,13 +177,10 @@ static int rewrite_payload(const char *payload, size_t len, uint32_t seq)
     if (esp_partition_write(s_part, 0, &hdr, sizeof(hdr)) != ESP_OK) {
         return -1;
     }
-    if (len > 0 &&
-        esp_partition_write(s_part, HDR_SIZE, payload, len) != ESP_OK) {
-        return -1;
-    }
     s_bytes = (uint32_t)len;
     s_seq = seq;
     s_hdr_dirty = 0;
+    s_compact_us = esp_timer_get_time();
     return 0;
 }
 
@@ -220,7 +242,9 @@ static size_t filter_payload(char *buf, size_t len, size_t cap)
 
     size_t keep_from = 0;
     if (len > cap) {
-        size_t start = len - cap;
+        /* Keep three quarters, not the last cap bytes: coming out of a
+         * compaction with room for one line meant compacting on every event. */
+        size_t start = len - (cap - EVTLOG_COMPACT_HEADROOM);
         while (start < len && buf[start] != '\n') {
             start++;
         }
@@ -376,8 +400,28 @@ static int append_line(const char *line, size_t line_len)
     if (!s_ready || !s_part || line_len == 0) {
         return -1;
     }
-    if (s_bytes + line_len <= EVTLOG_CAP_BYTES &&
-        HDR_SIZE + s_bytes + line_len <= s_part->size) {
+    bool fits = s_bytes + line_len <= EVTLOG_CAP_BYTES &&
+                HDR_SIZE + s_bytes + line_len <= s_part->size;
+    if (!fits && s_compact_us != 0 &&
+        esp_timer_get_time() - s_compact_us < EVTLOG_COMPACT_MIN_INTERVAL_US) {
+        /* Full again this soon after a rewrite: a flood. Rewriting the
+         * partition for each line would wear it out — count it instead. */
+        s_dropped_full++;
+        return 0;
+    }
+    if (fits && s_dropped_full != 0) {
+        /* Room again (a compaction has run since): say what was not written.
+         * s_dropped_full is cleared first, so the nested call cannot recurse. */
+        char note[64];
+        const uint32_t n = s_dropped_full;
+        s_dropped_full = 0;
+        const int note_len = snprintf(note, sizeof(note), "(%u events not written: log full)\n",
+                                      (unsigned)n);
+        (void)append_line(note, (size_t)note_len);
+        fits = s_bytes + line_len <= EVTLOG_CAP_BYTES &&
+               HDR_SIZE + s_bytes + line_len <= s_part->size;
+    }
+    if (fits) {
         if (esp_partition_write(s_part, HDR_SIZE + s_bytes, line, line_len) != ESP_OK) {
             /* Sector may need erase mid-partition — fall back to compact. */
             return compact_with_extra(line, line_len);
@@ -385,13 +429,23 @@ static int append_line(const char *line, size_t line_len)
         s_bytes += (uint32_t)line_len;
         s_seq++;
         s_hdr_dirty++;
-        if (s_hdr_dirty >= HDR_PERSIST_EVERY) {
+        if (s_hdr_dirty >= HDR_PERSIST_EVERY &&
+            (s_hdr_persist_us == 0 || s_hdr_dirty >= HDR_PERSIST_MAX_DIRTY ||
+             esp_timer_get_time() - s_hdr_persist_us >= HDR_PERSIST_MIN_INTERVAL_US)) {
             if (persist_hdr() != 0) {
                 ESP_LOGW(TAG, "persist_hdr failed — boot recover_length will heal");
             } else {
                 s_hdr_dirty = 0;
+                s_hdr_persist_us = esp_timer_get_time();
             }
         }
+        return 0;
+    }
+    /* Drop-note may have used the last free bytes: still honour the compact
+     * cooldown so a flood cannot erase the partition early. */
+    if (s_compact_us != 0 &&
+        esp_timer_get_time() - s_compact_us < EVTLOG_COMPACT_MIN_INTERVAL_US) {
+        s_dropped_full++;
         return 0;
     }
     return compact_with_extra(line, line_len);
@@ -515,6 +569,9 @@ int evtlog_clear(void)
         return -2;
     }
     int rc = rewrite_payload("", 0, s_seq + 1);
+    if (rc == 0) {
+        s_dropped_full = 0;
+    }
     xSemaphoreGive(s_mu);
     if (rc != 0) {
         ESP_LOGE(TAG, "event log clear failed (erase/write)");

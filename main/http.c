@@ -296,7 +296,8 @@ static esp_err_t set_dev_info_handle(httpd_req_t *req)
 static esp_err_t set_dev_reset_handle(httpd_req_t *req)
 {
     send_json(req, "{\"code\":0,\"msg\":\"rebooting\"}");
-    vTaskDelay(pdMS_TO_TICKS(500));
+    (void)app_epd_wait_idle(3000);
+    vTaskDelay(pdMS_TO_TICKS(200));
     esp_restart();
     return ESP_OK; /* unreachable */
 }
@@ -308,7 +309,8 @@ static esp_err_t set_dev_factory_handle(httpd_req_t *req)
         return send_err(req, "factory reset failed");
     }
     send_json(req, "{\"code\":0,\"msg\":\"factory reset, rebooting\"}");
-    vTaskDelay(pdMS_TO_TICKS(500));
+    (void)app_epd_wait_idle(3000);
+    vTaskDelay(pdMS_TO_TICKS(200));
     esp_restart();
     return ESP_OK; /* unreachable */
 }
@@ -376,14 +378,20 @@ static esp_err_t set_wifi_param_handle(httpd_req_t *req)
         cJSON_Delete(root);
         return send_err(req, "missing ssid");
     }
+    /* IEEE 802.11 SSID is ≤32 bytes; wifiAttr_t.ssid[33] holds 32 + NUL. */
+    if (strlen(ssid->valuestring) > 32) {
+        cJSON_Delete(root);
+        return send_err(req, "ssid too long (max 32)");
+    }
 
     wifiAttr_t candidate;
     memset(&candidate, 0, sizeof(candidate));
     strlcpy(candidate.ssid, ssid->valuestring, sizeof(candidate.ssid));
-    if (cJSON_IsString(pass) && pass->valuestring[0] != '\0') {
+    if (cJSON_IsString(pass)) {
+        /* Explicit password — empty string means open network (do not refill). */
         strlcpy(candidate.password, pass->valuestring, sizeof(candidate.password));
     } else {
-        /* Empty password → reuse NVS secret when SSID matches. */
+        /* Omitted password → reuse NVS secret when SSID matches. */
         wifiAttr_t saved;
         cfg_get_wifi_attr(&saved);
         if (strcmp(saved.ssid, candidate.ssid) == 0 && saved.password[0] != '\0') {
@@ -399,7 +407,9 @@ static esp_err_t set_wifi_param_handle(httpd_req_t *req)
         return send_err(req, "connect failed");
     }
 
-    cfg_set_wifi_attr(&candidate);
+    if (cfg_set_wifi_attr(&candidate) != ESP_OK) {
+        return send_err(req, "wifi save failed");
+    }
 
     char ip[16] = { 0 };
     wifi_get_ip_str(ip, sizeof(ip));
@@ -548,7 +558,9 @@ static esp_err_t set_mqtt_param_handle(httpd_req_t *req)
         strcmp(prev.host, mqtt.host) == 0 &&
         strcmp(prev.username, mqtt.username) == 0 &&
         strcmp(prev.password, mqtt.password) == 0;
-    const bool ca_touch = cJSON_IsString(caPem) && caPem->valuestring[0] != '\0';
+    /* Any caPem string (including "") counts as a CA change — clear must
+     * force reconnect even when broker fields are unchanged. */
+    const bool ca_touch = cJSON_IsString(caPem);
     /* Test button always POSTs setMqttParam first. If nothing changed and we
      * are already online, skip stop/restart. */
     const bool keep_live = same_broker && !ca_touch && mqtt_is_connected() &&
@@ -619,12 +631,12 @@ static esp_err_t set_mqtt_param_handle(httpd_req_t *req)
     esp_err_t res = send_json(req, str);
     cJSON_free(str);
     cJSON_Delete(resp);
+    /* Always clear subscribe/ACL latch on a successful save — including SoftAP
+     * while STA is offline (will_start false); otherwise GOT_IP never reconnects. */
+    mqtt_forget_error();
     if (will_start) {
         /* SoftAP web-first defer must not block an explicit save/test. */
         wifi_softap_mqtt_user_start();
-        /* The last attempt's failure (e.g. "bad username or password") must
-         * not be read back as the verdict on the config just saved. */
-        mqtt_forget_error();
         /* Let the SoftAP TCP stack flush the response before pause. */
         vTaskDelay(pdMS_TO_TICKS(80));
         mqtt_start();
@@ -649,7 +661,8 @@ static esp_err_t close_softap_handle(httpd_req_t *req)
     }
     esp_err_t res = send_json(req, "{\"code\":0,\"msg\":\"SoftAP closing\",\"softapUp\":false}");
     if (xTaskCreate(softap_close_deferred_task, "ap_off", 4096, NULL, 5, NULL) != pdPASS) {
-        wifi_softap_close();
+        /* Never close SoftAP on the httpd worker — stop waits for this handler. */
+        wifi_softap_close_bg();
     }
     return res;
 }
@@ -670,7 +683,7 @@ static esp_err_t open_softap_handle(httpd_req_t *req)
     }
     esp_err_t res = send_json(req, "{\"code\":0,\"msg\":\"SoftAP opening\",\"softapUp\":true}");
     if (xTaskCreate(softap_open_deferred_task, "ap_on", 10240, NULL, 5, NULL) != pdPASS) {
-        wifi_softap_open();
+        wifi_softap_open_bg();
     }
     return res;
 }
@@ -714,7 +727,7 @@ static esp_err_t open_ble_handle(httpd_req_t *req)
     }
     esp_err_t res = send_json(req, "{\"code\":0,\"msg\":\"BLE starting\",\"bleProvUp\":true}");
     if (xTaskCreate(ble_open_deferred_task, "ble_on", 8192, NULL, 5, NULL) != pdPASS) {
-        wifi_ble_prov_open();
+        wifi_ble_prov_open_bg();
     }
     return res;
 }
@@ -726,7 +739,7 @@ static esp_err_t close_ble_handle(httpd_req_t *req)
     }
     esp_err_t res = send_json(req, "{\"code\":0,\"msg\":\"BLE closing\",\"bleProvUp\":false}");
     if (xTaskCreate(ble_close_deferred_task, "ble_off", 8192, NULL, 5, NULL) != pdPASS) {
-        wifi_ble_prov_close();
+        wifi_ble_prov_close_bg();
     }
     return res;
 }
@@ -822,7 +835,7 @@ static esp_err_t display_render_text_handle(httpd_req_t *req)
     render->scale = cJSON_IsNumber(sc) ? sc->valueint : 3;
     ESP_LOGI(TAG, "render_text queue %u bytes scale=%d",
              (unsigned)tlen, render->scale);
-    int rc = app_epd_render_async(render);
+    int rc = app_epd_render_async(render, NULL);
     free(render);
     cJSON_Delete(root);
     if (rc != 0) {
@@ -870,7 +883,7 @@ static esp_err_t display_render_canvas_handle(httpd_req_t *req)
         return send_err(req, err);
     }
     cJSON_Delete(root);
-    int rc = app_epd_canvas_async(cv);
+    int rc = app_epd_canvas_async(cv, NULL);
     free(cv);
     if (rc != 0) {
         return send_err(req, app_epd_queue_err(rc));
@@ -895,7 +908,7 @@ static esp_err_t display_url_handle(httpd_req_t *req)
         cJSON_Delete(root);
         return send_err(req, "url too long");
     }
-    int rc = app_epd_url_async(u->valuestring);
+    int rc = app_epd_url_async(u->valuestring, NULL);
     cJSON_Delete(root);
     if (rc != 0) {
         return send_err(req, app_epd_queue_err(rc));
@@ -1009,6 +1022,7 @@ static esp_err_t display_upload_frame_handle(httpd_req_t *req)
             epd_upload_abort();
             return send_err(req, "upload interrupted");
         }
+        wifi_radio_awake_kick(); /* the browser's next chunks need prompt ACKs */
         if (epd_upload_write(buf, got) != 0) {
             epd_upload_abort();
             return send_err(req, "panel write failed");
@@ -1170,14 +1184,22 @@ static esp_err_t upload_firmware_handle(httpd_req_t *req)
         return send_err(req, "image too large");
     }
 
-    /* Refuse to start if MQTT cannot stop — keep live session + sleep arm. */
+    /* Match setDevUpgrade: claim BEFORE mqtt_stop so start-retry sees OTA busy.
+     * Cancel sleep only after mqtt_stop succeeds — a failed stop must not leave
+     * CYCLE unarmed. */
+    if (!ota_url_claim()) {
+        return send_err(req, "ota busy");
+    }
     if (mqtt_stop_wait(4000) != 0) {
+        ota_url_release(NULL);
+        ota_restore_runtime();
         return send_err(req, "mqtt stop busy");
     }
-    sleep_cancel();
+    sleep_cancel(); /* don't sleep mid-upgrade */
 
     char err[64] = "";
     if (ota_upload_begin((size_t)req->content_len, err, sizeof(err)) != 0) {
+        ota_url_release(NULL);
         ota_restore_runtime();
         return send_err(req, err[0] ? err : "ota begin failed");
     }
@@ -1205,6 +1227,7 @@ static esp_err_t upload_firmware_handle(httpd_req_t *req)
             ota_restore_runtime();
             return send_err(req, "upload interrupted");
         }
+        wifi_radio_awake_kick(); /* 2 MB from the browser: ACKs must not wait for beacons */
         if (ota_upload_write(buf, (size_t)got) != 0) {
             free(buf);
             ota_upload_abort();
@@ -1225,7 +1248,8 @@ static esp_err_t upload_firmware_handle(httpd_req_t *req)
 
     esp_err_t res = send_json(req,
         "{\"code\":0,\"msg\":\"uploaded — rebooting into new image (pending verify)\"}");
-    vTaskDelay(pdMS_TO_TICKS(400));
+    (void)app_epd_wait_idle(3000);
+    vTaskDelay(pdMS_TO_TICKS(200));
     esp_restart();
     return res; /* not reached */
 }
@@ -1242,6 +1266,9 @@ static esp_err_t get_power_param_handle(httpd_req_t *req)
     cJSON_AddNumberToObject(obj, "wakeSec", p.wakeSec);
     cJSON_AddStringToObject(obj, "wakeUrl", p.wakeUrl);
     cJSON_AddStringToObject(obj, "imageQuality", img_quality_str(p.imageQuality));
+    /* batteryAdcGpio / batteryDivMv / ledGpio are dead legacy fields (fixed
+     * board wiring). Still echoed so older SoftAP UIs do not break; writes
+     * are ignored in setPowerParam. */
     cJSON_AddNumberToObject(obj, "batteryAdcGpio", p.batteryAdcGpio);
     cJSON_AddNumberToObject(obj, "batteryDivMv", p.batteryDivMv);
     cJSON_AddNumberToObject(obj, "ledGpio", p.ledGpio);
@@ -1281,6 +1308,11 @@ static esp_err_t set_power_param_handle(httpd_req_t *req)
         p.wakeSec = v->valueint;
     }
     if ((v = cJSON_GetObjectItem(root, "wakeUrl")) && cJSON_IsString(v)) {
+        /* wakeUrl[192] → max 191 usable chars; reject overflow (no silent truncate). */
+        if (strlen(v->valuestring) >= sizeof(p.wakeUrl)) {
+            cJSON_Delete(root);
+            return send_err(req, "wakeUrl too long (max 191)");
+        }
         strlcpy(p.wakeUrl, v->valuestring, sizeof(p.wakeUrl));
     }
     if ((v = cJSON_GetObjectItem(root, "imageQuality"))) {
@@ -1290,14 +1322,11 @@ static esp_err_t set_power_param_handle(httpd_req_t *req)
             p.imageQuality = (v->valueint == 0) ? IMG_QUALITY_SPEED : IMG_QUALITY_QUALITY;
         }
     }
-    if ((v = cJSON_GetObjectItem(root, "batteryAdcGpio")) && cJSON_IsNumber(v)) {
-        p.batteryAdcGpio = v->valueint;
-    }
-    if ((v = cJSON_GetObjectItem(root, "batteryDivMv")) && cJSON_IsNumber(v) && v->valueint > 0) {
-        p.batteryDivMv = v->valueint;
-    }
-    if ((v = cJSON_GetObjectItem(root, "ledGpio")) && cJSON_IsNumber(v) && v->valueint >= 0) {
-        p.ledGpio = v->valueint;
+    /* Ignore dead legacy fields — board ADC/LED wiring is fixed. */
+    if (cJSON_GetObjectItem(root, "batteryAdcGpio") ||
+        cJSON_GetObjectItem(root, "batteryDivMv") ||
+        cJSON_GetObjectItem(root, "ledGpio")) {
+        ESP_LOGW(TAG, "ignoring dead power fields batteryAdcGpio/batteryDivMv/ledGpio");
     }
     /* A body that names no mode only tunes fields (quality, wakeUrl, wakeSec):
      * the stored sleep policy must not be re-applied as a fresh request. */
@@ -1351,8 +1380,7 @@ static esp_err_t set_power_param_handle(httpd_req_t *req)
         sleep_cancel();
     }
     if (sleepSoon) {
-        /* Spawn first so spawn failure is not reported as success; sleep_go
-         * still waits on the panel before tearing down Wi‑Fi / MQTT. */
+        /* sleep_go tears the radio down after this returns — respond while up. */
         if (!sleep_now()) {
             return send_err(req, "sleep failed");
         }
@@ -1378,8 +1406,7 @@ static esp_err_t sleep_now_handle(httpd_req_t *req)
     if (wifi_softap_is_up()) {
         return send_err(req, "softap busy — close hotspot first");
     }
-    /* Spawn first so spawn failure is not reported as success; sleep_go
-     * still waits on the panel before tearing down Wi‑Fi / MQTT. */
+    /* sleep_go tears the radio down after this returns — respond while up. */
     if (!sleep_now()) {
         return send_err(req, "sleep failed");
     }
@@ -1662,6 +1689,16 @@ int http_server_stop_wait(int budget_ms)
     return -1;
 }
 
+/* Every request is a new connection (keep-alive is off), so this runs before
+ * the first byte of each one is read. The console in use keeps the radio out
+ * of power save: the page, lastFrame and the 960 KB uploads then move at
+ * full speed instead of one beacon per round trip (see WIFI_AWAKE_HOLD_US). */
+static esp_err_t http_on_open(httpd_handle_t hd, int sockfd)
+{
+    wifi_radio_awake_kick();
+    return ESP_OK;
+}
+
 void http_server_start(void)
 {
     if (s_httpd) {
@@ -1690,6 +1727,7 @@ void http_server_start(void)
     config.send_wait_timeout = 30;
     config.lru_purge_enable = true;
     config.keep_alive_enable = false;
+    config.open_fn = http_on_open;
     esp_err_t err = httpd_start(&s_httpd, &config);
     if (err != ESP_OK || !s_httpd) {
         ESP_LOGE(TAG, "httpd_start failed: %s", esp_err_to_name(err));

@@ -31,6 +31,7 @@
 #include "wifi.h"
 #include "led.h"
 #include "sleep.h"
+#include "app_epd.h"
 
 #define TAG "-->BTN"
 #define HOLD_AP_MS BTN_HOLD_SHUTDOWN_MS
@@ -128,6 +129,8 @@ static void start_softap(void)
     if (!post_prov(PROV_CMD_SOFTAP)) {
         wifi_led_refresh();
         led_pulse(LEDC_ERR_R, 800);
+        /* Press already sleep_cancel()'d — restore CYCLE or the unit stays awake. */
+        sleep_kick();
     }
 }
 
@@ -140,6 +143,7 @@ static void start_ble_toggle(void)
     if (!post_prov(cmd)) {
         wifi_led_refresh();
         led_pulse(LEDC_ERR_R, 800);
+        sleep_kick();
     }
 }
 
@@ -255,6 +259,8 @@ static void button_task(void *arg)
                         wifi_led_refresh();
                         led_pulse(LEDC_ERR_R, 800);
                         powerOffFired = false;
+                        /* Press already cancelled CYCLE; restore the window. */
+                        sleep_kick();
                     }
                 }
             }
@@ -265,6 +271,7 @@ static void button_task(void *arg)
                 if (!post_prov(PROV_CMD_LEAVE)) {
                     wifi_led_refresh();
                     led_pulse(LEDC_ERR_R, 800);
+                    sleep_kick();
                 }
             }
             /* Only restore idle LED on short press; long-press owns cyan/blue. */
@@ -313,7 +320,11 @@ static void button_task(void *arg)
              * reset that completes on MAIN alone. */
             if (main && page) {
                 bothHeldMs += POLL_MS;
-                bothHoldLatch = bothHeldMs;
+                /* Peak hold: a bounce that drops then re-presses must not
+                 * shrink the latch below the power-off threshold. */
+                if (bothHeldMs > bothHoldLatch) {
+                    bothHoldLatch = bothHeldMs;
+                }
             } else {
                 /* One key up: factory continuous timer resets; latch kept for
                  * the eventual full release (power-off decision). */
@@ -327,7 +338,8 @@ static void button_task(void *arg)
                 if (cfg_factory_reset() != ESP_OK) {
                     ESP_LOGE(TAG, "factory reset NVS failed — restarting anyway");
                 }
-                vTaskDelay(pdMS_TO_TICKS(400));
+                (void)app_epd_wait_idle(3000);
+                vTaskDelay(pdMS_TO_TICKS(200));
                 esp_restart();
             }
         } else if (lock == LOCK_MAIN && main) {

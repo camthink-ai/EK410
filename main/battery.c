@@ -25,6 +25,14 @@
 #define VBAT_SAMPLES        8
 
 static SemaphoreHandle_t s_batMutex;
+static StaticSemaphore_t s_batMutexBuf;
+
+void battery_open(void)
+{
+    if (!s_batMutex) {
+        s_batMutex = xSemaphoreCreateMutexStatic(&s_batMutexBuf);
+    }
+}
 
 typedef struct {
     uint16_t mv;
@@ -105,7 +113,8 @@ int battery_read_mv(void)
         return -1;
     }
     if (!s_batMutex) {
-        s_batMutex = xSemaphoreCreateMutex();
+        /* Fallback if battery_open() was skipped — still prefer eager init. */
+        battery_open();
         if (!s_batMutex) {
             return -1;
         }

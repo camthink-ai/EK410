@@ -66,7 +66,12 @@ followed by the **CS1 half** (x 600..1199), each 1600 lines × 300 bytes; every
 byte holds two native pixels, high nibble = left one. Logical landscape
 1600×1200 is that raster rotated 90° CCW (`lx = ny`, `ly = 1199 − nx`). Colour
 codes: black `0x0`, white `0x1`, yellow `0x2`, red `0x3`, blue `0x5`, green
-`0x6`. [`tools/frame_convert.py`](../tools/frame_convert.py) produces it.
+`0x6`. [`tools/frame_convert.py`](../tools/frame_convert.py) produces it:
+nearest colours by default, `--dither` for photos and gradients (grey stays
+grey), `--fit contain` to show a picture of another shape whole, `--portrait`
+for a 1200×1600 frame. A server can produce the same bytes — the device knows
+a native frame by its `Content-Length` of 960000 and writes it without
+decoding.
 
 ### Last frame (panel snapshot)
 

@@ -92,7 +92,53 @@ def main():
         bad = sum(1 for a, b in zip(data, ref) if a != b)
         print("RESULT: fail - convert() output differs from the firmware writer (%d bytes)" % bad)
         return 1
-    print("RESULT: pass - 960000 bytes identical to the firmware writer; negative control detected; convert() end-to-end ok")
+
+    # The dither's rule for grey (the firmware's, main/img_dither.c): grey takes
+    # black and white only and keeps its tone; a flat ink stays itself; colour
+    # pictures still get all six inks.
+    n = 48 * 32
+    grey = fc.dither_e6(bytes([128] * (n * 3)), 48, 32, grey_neutral=True)
+    share = grey.count(0x1) / n
+    if set(grey) - {0x0, 0x1} or not 0.3 <= share <= 0.7:
+        print("RESULT: fail - mid grey took inks %s, white share %.2f" % (sorted(set(grey)), share))
+        return 1
+    tones = [fc.dither_e6(bytes([v] * (n * 3)), 48, 32, grey_neutral=True).count(0x1) for v in (64, 128, 200)]
+    if tones != sorted(tones) or tones[0] >= tones[2]:
+        print("RESULT: fail - grey does not keep its tone: white counts %s" % tones)
+        return 1
+    if set(fc.dither_e6(bytes([188, 42, 40] * n), 48, 32, grey_neutral=True)) != {0x3}:
+        print("RESULT: fail - a flat red ink did not stay red")
+        return 1
+    seed, mix = 12345, bytearray()
+    for _ in range(n * 3):
+        seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF
+        mix.append(seed & 255)
+    used = set(fc.dither_e6(bytes(mix), 48, 32, grey_neutral=True))
+    if used != {0x0, 0x1, 0x2, 0x3, 0x5, 0x6}:
+        print("RESULT: fail - a colour picture did not use all six inks: %s" % sorted(used))
+        return 1
+
+    # Portrait: logical = native (lx = nx, ly = ny), written here literally.
+    w, h = fc.NATIVE_W, fc.NATIVE_H
+    codes = bytes(((lx * 7 + ly * 5) % 6 for ly in range(h) for lx in range(w)))
+    codes = bytes((0, 1, 2, 3, 5, 6)[c] for c in codes)
+    lit = bytearray()
+    for csx in range(2):
+        for ny in range(h):
+            for b in range(300):
+                nx = csx * 600 + b * 2
+                lit.append((codes[ny * w + nx] << 4) | codes[ny * w + nx + 1])
+    got = fc.pack_codes(codes, portrait=True)
+    if got != bytes(lit) or len(got) != 960000 or fc.pack_native(lambda lx, ly: codes[ly * w + lx], True) != bytes(lit):
+        print("RESULT: fail - portrait packing differs from the literal layout")
+        return 1
+    # And back: unpack() is the inverse of pack_codes() in both orientations.
+    land = bytes((0, 1, 2, 3, 5, 6)[(lx * 11 + ly * 3) % 6] for ly in range(fc.PANEL_H) for lx in range(fc.PANEL_W))
+    if bytes(fc.unpack(fc.pack_codes(land), False)[0]) != land or bytes(fc.unpack(bytes(lit), True)[0]) != codes:
+        print("RESULT: fail - unpack() is not the inverse of pack_codes()")
+        return 1
+    print("RESULT: pass - 960000 bytes identical to the firmware writer in both orientations; negative control detected; "
+          "convert() end-to-end ok; grey takes black and white only and keeps its tone; unpack() inverts the packing")
     return 0
 
 

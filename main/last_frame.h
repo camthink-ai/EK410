@@ -29,6 +29,12 @@ typedef struct {
 
 void last_frame_init(void);
 
+/**
+ * Erase the lastfrm partition (or invalidate the header) and clear in-RAM
+ * meta / preview. Safe if the partition is missing. Used by factory reset.
+ */
+void last_frame_clear(void);
+
 /** True between begin and commit/abort. */
 bool last_frame_capturing(void);
 

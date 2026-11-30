@@ -66,10 +66,12 @@ typedef struct {
     int mode;                   /* power_mode_t */
     int sleepMin;               /* cycle period minutes (used when mode==CYCLE) */
     int wakeSec;                /* cycle online window seconds (default 120; 30–600) */
-    char wakeUrl[192];          /* optional frame URL rendered after each wake */
-    int batteryAdcGpio;         /* 0 = unknown/disabled; else ADC1 GPIO to sample */
-    int batteryDivMv;           /* mv full-scale after divider (e.g. 4200) */
-    int ledGpio;                /* legacy web field; RGB is on AW9523B */
+    char wakeUrl[192];          /* optional frame URL after wake (max 191 chars) */
+    /* Legacy NVS/HTTP fields — not used by firmware (ADC/LED are fixed on VE071A).
+     * Kept for NVS compatibility; HTTP may still echo them but ignores writes. */
+    int batteryAdcGpio;         /* dead: was ADC1 GPIO; sense is GPIO4 fixed */
+    int batteryDivMv;           /* dead: was divider full-scale mV */
+    int ledGpio;                /* dead: RGB is on AW9523B, not a GPIO */
     int imageQuality;           /* img_quality_t — default QUALITY */
 } powerAttr_t;
 
@@ -100,7 +102,8 @@ bool config_has_wifi(void);       /* NVS has home SSID — enough to start STA *
 bool config_is_provisioned(void); /* Wi-Fi + MQTT host (NeoMind-ready) */
 
 void cfg_get_wifi_attr(wifiAttr_t *wifi);
-void cfg_set_wifi_attr(const wifiAttr_t *wifi);
+/** Persist Wi-Fi SSID/password. Returns ESP_OK or NVS error (no abort). */
+esp_err_t cfg_set_wifi_attr(const wifiAttr_t *wifi);
 
 void cfg_get_mqtt_attr(mqttAttr_t *mqtt);
 /** True when no broker host is stored (cheap: no mqttAttr_t on the stack). */

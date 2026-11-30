@@ -64,8 +64,9 @@ typedef struct {
     int scale; /* requested; paragraph path may shrink to fit */
 } espd_render_t;
 
-/* Queue a text render; returns 0 if queued, -1 if a render is in flight. */
-int app_epd_render_async(const espd_render_t *render);
+/* Queue a text render; returns 0 if queued, -1 if a render is in flight.
+ * mqtt_ack_cmd non-NULL → completion cmd_ack for that MQTT command. */
+int app_epd_render_async(const espd_render_t *render, const char *mqtt_ack_cmd);
 
 /* Queue the boot test pattern; returns 0 if queued, -1 if busy. */
 int app_epd_test_pattern_async(void);
@@ -118,15 +119,14 @@ bool app_epd_has_user_content(void);
 /* Queue the embedded flash test frame (frame_data.h). */
 int app_epd_test_frame_async(void);
 
-/* Queue a full-panel color fill. */
-int app_epd_fill_async(unsigned char color_code);
+/* Queue a full-panel color fill. mqtt_ack_cmd: see app_epd_render_async. */
+int app_epd_fill_async(unsigned char color_code, const char *mqtt_ack_cmd);
 
-/** Next queued job publishes MQTT cmd_ack on completion (cmd name). */
-void app_epd_mqtt_ack_next(const char *cmd);
-
-/* Queue a raw-frame fetch+render from an HTTP URL (max 511 chars).
+/* Queue a fetch+render from an HTTP URL (max 511 chars).
+ * mqtt_ack_cmd non-NULL → completion cmd_ack for that MQTT command only
+ * (HTTP / wakeUrl pass NULL so the broker is not spammed).
  * Returns 0 queued, -1 queue full, -2 sleep pending, -3 other. */
-int app_epd_url_async(const char *url);
+int app_epd_url_async(const char *url, const char *mqtt_ack_cmd);
 
 /* Queue a URL OTA: it downloads on the render task (see ota_url_run). The
  * caller has claimed the OTA, stopped MQTT and cancelled sleep first.

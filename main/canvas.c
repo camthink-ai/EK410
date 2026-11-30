@@ -9,6 +9,8 @@
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 #include "cJSON.h"
 #include "qrcodegen.h"
@@ -22,8 +24,23 @@
 #define TAG "-->CVS"
 
 /* QR payloads are encoded into cv->qr[] (inside the canvas struct, copied
- * with the render message), temp scratch is per-call. */
+ * with the render message); temp scratch is shared — serialize encode calls. */
 static uint8_t s_qrTemp[qrcodegen_BUFFER_LEN_MAX];
+static StaticSemaphore_t s_qrMuxBuf;
+static SemaphoreHandle_t s_qrMux;
+static portMUX_TYPE s_qrMuxInit = portMUX_INITIALIZER_UNLOCKED;
+
+static SemaphoreHandle_t qr_mux(void)
+{
+    if (!s_qrMux) {
+        taskENTER_CRITICAL(&s_qrMuxInit);
+        if (!s_qrMux) {
+            s_qrMux = xSemaphoreCreateMutexStatic(&s_qrMuxBuf);
+        }
+        taskEXIT_CRITICAL(&s_qrMuxInit);
+    }
+    return s_qrMux;
+}
 
 static char ascii_fallback_cp(uint32_t cp);
 static int cell_w_for_cp(uint32_t cp);
@@ -167,10 +184,17 @@ int canvas_parse_json(const cJSON *root, canvas_t *cv, char *errBuf, int errLen)
             if (!cJSON_IsString(t)) {
                 continue;
             }
-            if (!qrcodegen_encodeText(t->valuestring, s_qrTemp,
-                                      cv->qr[qrSlot], qrcodegen_Ecc_MEDIUM,
-                                      qrcodegen_VERSION_MIN, CANVAS_QR_VERSION_MAX,
-                                      qrcodegen_Mask_AUTO, true)) {
+            SemaphoreHandle_t mux = qr_mux();
+            if (!mux || xSemaphoreTake(mux, pdMS_TO_TICKS(5000)) != pdTRUE) {
+                snprintf(errBuf, errLen, "qr encode busy");
+                return -1;
+            }
+            bool ok = qrcodegen_encodeText(t->valuestring, s_qrTemp,
+                                           cv->qr[qrSlot], qrcodegen_Ecc_MEDIUM,
+                                           qrcodegen_VERSION_MIN, CANVAS_QR_VERSION_MAX,
+                                           qrcodegen_Mask_AUTO, true);
+            xSemaphoreGive(mux);
+            if (!ok) {
                 snprintf(errBuf, errLen, "qr encode failed (payload > v%d?)", CANVAS_QR_VERSION_MAX);
                 return -1;
             }
@@ -968,11 +992,20 @@ int canvas_fill_setup_screen(canvas_t *cv, const char *ssid)
 
     /* Right — URL QR (works after the phone joins SoftAP). */
     static const char *kSetupUrl = "http://192.168.4.1";
-    if (!qrcodegen_encodeText(kSetupUrl, s_qrTemp, cv->qr[0], qrcodegen_Ecc_MEDIUM,
-                              qrcodegen_VERSION_MIN, CANVAS_QR_VERSION_MAX,
-                              qrcodegen_Mask_AUTO, true)) {
-        ESP_LOGE(TAG, "setup QR encode failed");
-        return -1;
+    {
+        SemaphoreHandle_t mux = qr_mux();
+        if (!mux || xSemaphoreTake(mux, pdMS_TO_TICKS(5000)) != pdTRUE) {
+            ESP_LOGE(TAG, "setup QR encode busy");
+            return -1;
+        }
+        bool ok = qrcodegen_encodeText(kSetupUrl, s_qrTemp, cv->qr[0], qrcodegen_Ecc_MEDIUM,
+                                       qrcodegen_VERSION_MIN, CANVAS_QR_VERSION_MAX,
+                                       qrcodegen_Mask_AUTO, true);
+        xSemaphoreGive(mux);
+        if (!ok) {
+            ESP_LOGE(TAG, "setup QR encode failed");
+            return -1;
+        }
     }
     int qrSize = qrcodegen_getSize(cv->qr[0]);
     /* Target ~420px including 4-module quiet zone. */

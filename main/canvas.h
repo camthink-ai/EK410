@@ -59,8 +59,9 @@ unsigned char canvas_color(const char *name);
  * into shared slots immediately. Returns 0 on success. */
 int canvas_parse_json(const cJSON *root, canvas_t *cv, char *errBuf, int errLen);
 
-/* Async queue a parsed canvas for rendering; 0 = queued, -1 = busy. */
-int app_epd_canvas_async(const canvas_t *cv);
+/* Async queue a parsed canvas for rendering; 0 = queued, -1 = busy.
+ * mqtt_ack_cmd non-NULL → completion cmd_ack for that MQTT command. */
+int app_epd_canvas_async(const canvas_t *cv, const char *mqtt_ack_cmd);
 
 /* SoftAP setup layout: large text (SSID/pass/URL) + QR for http://192.168.4.1.
  * Returns 0 on success. */

@@ -26,13 +26,23 @@ static SemaphoreHandle_t s_mutex;
 static led_state_t s_base;
 static led_state_t s_pulse;
 static uint32_t s_pulseTicks;
+static uint8_t s_hw_r, s_hw_g, s_hw_b;
+static bool s_hw_valid;
 
 static void led_hw(uint8_t r, uint8_t g, uint8_t b)
 {
     if (!s_ready) {
         return;
     }
+    /* Skip I2C when the driven RGB is unchanged (solid ON/OFF idle ticks). */
+    if (s_hw_valid && s_hw_r == r && s_hw_g == g && s_hw_b == b) {
+        return;
+    }
     (void)board_ioext_led_rgb(r, g, b);
+    s_hw_r = r;
+    s_hw_g = g;
+    s_hw_b = b;
+    s_hw_valid = true;
 }
 
 static void led_apply(const led_state_t *st, int tick)

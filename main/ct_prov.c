@@ -247,8 +247,9 @@ static int apply_wifi_section(cJSON *wifi, char *err, size_t errlen)
         snprintf(err, errlen, "bssid");
         return -2; /* FIELD_NOT_SUPPORTED */
     }
+    /* IEEE 802.11 SSID is up to 32 bytes; wifiAttr_t.ssid[33] holds 32 + NUL. */
     if (!cJSON_IsString(ssid) || ssid->valuestring[0] == '\0' ||
-        strlen(ssid->valuestring) > 31) {
+        strlen(ssid->valuestring) > 32) {
         snprintf(err, errlen, "invalid ssid");
         return -1;
     }
@@ -273,7 +274,10 @@ static int apply_wifi_section(cJSON *wifi, char *err, size_t errlen)
      * Return 1 → caller schedules BLE teardown (NeoLink often skips session.close).
      */
     if (wifi_ble_prov_is_up() || ct_prov_ble_is_up()) {
-        cfg_set_wifi_attr(&w);
+        if (cfg_set_wifi_attr(&w) != ESP_OK) {
+            snprintf(err, errlen, "wifi save failed");
+            return -1;
+        }
         ESP_LOGI(TAG, "BLE window: saved wifi ssid=%s", w.ssid);
         if (wifi_sta_try_connect(w.ssid, w.password, 6000)) {
             ESP_LOGI(TAG, "BLE window: early associate ok");
@@ -291,7 +295,10 @@ static int apply_wifi_section(cJSON *wifi, char *err, size_t errlen)
         snprintf(err, errlen, "wifi associate failed");
         return -3;
     }
-    cfg_set_wifi_attr(&w);
+    if (cfg_set_wifi_attr(&w) != ESP_OK) {
+        snprintf(err, errlen, "wifi save failed");
+        return -1;
+    }
     return 0;
 }
 
@@ -388,6 +395,7 @@ static int apply_mqtt_section(cJSON *mqtt, char *err, size_t errlen)
         snprintf(err, errlen, "mqtt config save failed");
         return -3;
     }
+    mqtt_forget_error(); /* clear subscribe-refused latch from a prior ACL fail */
     if (stopped) {
         mqtt_restore_after_temp_stop();
     }
@@ -403,7 +411,6 @@ static char *op_config_set(int id, cJSON *req_data)
     cJSON *stored = cJSON_CreateArray();
     char err[64] = "";
     const char *apply = "immediate";
-    bool ble_wifi_saved = false;
 
     /* Reject unknown top-level sections BEFORE applying anything: a request
      * that fails must not leave half of it persisted. */
@@ -415,6 +422,16 @@ static char *op_config_set(int id, cJSON *req_data)
     }
 
     cJSON *wifi = cJSON_GetObjectItem(req_data, "wifi");
+    cJSON *mqtt = cJSON_GetObjectItem(req_data, "mqtt");
+    /* wifi+mqtt in one request: snapshot Wi-Fi so a later mqtt failure can
+     * roll NVS back — otherwise ok:false still left the new SSID persisted. */
+    wifiAttr_t wifi_prev = {0};
+    const bool both = (wifi != NULL && mqtt != NULL);
+    bool wifi_applied = false;
+    if (both) {
+        cfg_get_wifi_attr(&wifi_prev);
+    }
+
     if (wifi) {
         int rc = apply_wifi_section(wifi, err, sizeof(err));
         if (rc == -2) {
@@ -426,14 +443,12 @@ static char *op_config_set(int id, cJSON *req_data)
             return make_err(id, "config.set.result",
                             rc == -3 ? "STORAGE_FAILED" : "INVALID_ARGUMENT", err);
         }
-        if (rc == 1) {
-            ble_wifi_saved = true;
-        }
+        wifi_applied = true;
         cJSON_AddItemToArray(stored, cJSON_CreateString("wifi"));
         apply = "reconnect";
     }
 
-    cJSON *mqtt = cJSON_GetObjectItem(req_data, "mqtt");
+    bool mqtt_stored = false;
     if (mqtt) {
         int rc = apply_mqtt_section(mqtt, err, sizeof(err));
         if (rc == -2) {
@@ -441,6 +456,13 @@ static char *op_config_set(int id, cJSON *req_data)
             return make_err(id, "config.set.result", "FIELD_NOT_SUPPORTED", err);
         }
         if (rc != 0) {
+            if (both && wifi_applied) {
+                ESP_LOGW(TAG, "mqtt failed after wifi — restoring previous wifi NVS");
+                (void)cfg_set_wifi_attr(&wifi_prev);
+                if (wifi_prev.ssid[0]) {
+                    (void)wifi_sta_try_connect(wifi_prev.ssid, wifi_prev.password, 6000);
+                }
+            }
             cJSON_Delete(stored);
             const char *code = "INVALID_ARGUMENT";
             if (rc == -4) {
@@ -450,6 +472,7 @@ static char *op_config_set(int id, cJSON *req_data)
             }
             return make_err(id, "config.set.result", code, err);
         }
+        mqtt_stored = true;
         cJSON_AddItemToArray(stored, cJSON_CreateString("mqtt"));
     }
 
@@ -462,11 +485,11 @@ static char *op_config_set(int id, cJSON *req_data)
     cJSON_AddItemToObject(data, "stored", stored);
     cJSON_AddStringToObject(data, "apply", apply);
 
-    /* BLE: leave the cyan window after Wi-Fi is saved — otherwise the LED
-     * keeps blinking until idle (2 min) / session.close, looking "stuck blue".
-     * Delay long enough for the GATT indicate of this result to finish. */
-    if (ble_wifi_saved && wifi_ble_prov_is_up()) {
-        ESP_LOGI(TAG, "BLE wifi saved — schedule CT-Prov exit → STA join");
+    /* Do NOT auto-close BLE after wifi-only: apps often do wifi then mqtt in
+     * two steps. Close once mqtt is stored (broker ready) so the LED is not
+     * stuck cyan until idle; wifi-only leaves the window for the next step. */
+    if (mqtt_stored && wifi_ble_prov_is_up()) {
+        ESP_LOGI(TAG, "BLE mqtt saved — schedule CT-Prov exit → STA join");
         if (!schedule_ble_close(1200)) {
             ESP_LOGW(TAG, "BLE exit task create failed — idle will close");
         }
@@ -541,11 +564,11 @@ static char *op_session_close(int id)
     /* Ack first; tear down SoftAP or BLE window after the response is out. */
     if (wifi_ble_prov_is_up()) {
         if (!schedule_ble_close(600)) {
-            wifi_ble_prov_close();
+            wifi_ble_prov_close_bg();
         }
     } else if (wifi_softap_is_up()) {
         if (xTaskCreate(ct_softap_close_task, "ct_ap_off", 3072, NULL, 5, NULL) != pdPASS) {
-            wifi_softap_close();
+            wifi_softap_close_bg();
         }
     }
     return make_ok(id, "session.close.result", NULL);

@@ -8,6 +8,201 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versioning follo
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- 
+
+## [1.3.12] — 2026-11-30
+
+### Fixed
+
+- **The console took minutes, or never arrived, a few minutes into a boot**
+  (found on hardware on 1.3.11, 2026-11-30: after a MAIN+PAGE power-off and a
+  MAIN wake the page would load but a picture push never came through, while
+  a Markdown push was quick). Two things, and only the first one is fixed
+  here.
+  1. *Power save made every round trip wait for a beacon.* In
+     `WIFI_PS_MIN_MODEM` the station listens around each beacon only, and on
+     the bench cell (AP `Camthink_hi`, 2.4 GHz channel 8, beacon interval
+     102.4 ms, DTIM 1) that was exactly what the measurements showed: ping
+     to the unit 105–120 ms on 8 of 8 packets (standard deviation 4.7 ms) —
+     the beacon interval — where 5–25 ms right after a reconnect and 5–57 ms
+     on a 1.3.10 unit on the same AP at the same moments; the 75 KB console
+     page took 3–78 s (`httpd_sock_err: error in send : 11`, the socket full
+     for 30 s); a 960000-byte `uploadFrame` from the browser stalled until
+     the browser gave up (`recv : 11`, then `recv : 104`). A Markdown push is
+     a few KB of `renderCanvas`, so it looked like "only pictures fail". Same
+     unit, power save off for 100 s (a URL fetch the server kept trickling):
+     ping min 3.7–10.9 ms, average 6.7–14.5 ms, page 0.26–0.69 s on 7
+     samples; power save back on: good for 70 s, then minimum 26–37 ms and
+     rising. Ruled out on the way: the broker (the same with it up), the
+     Mac/AP leg, RF calibration after a deep-sleep wake (second power-off and
+     wake without calibration storage: as slow; that change was reverted), a
+     difference between 1.3.10 and 1.3.11 in the power-save setting (none —
+     the same two `esp_wifi_set_ps` calls), a weak signal (RSSI −40…−52 dBm,
+     SNR 43–52 dB at every association).
+  2. *The bench unit has periods in which it receives nothing at all — not
+     fixed, and not a firmware setting.* With power save off and a small
+     request every 10 s (serial: `Set ps type: 0`), it was fine for 80 s
+     (ping min 6–13 ms, requests 0.08 s), then stopped answering; 60 s later
+     the driver logged `bcn_timeout` (no beacon for 25 s) and reconnected
+     (`sta disconnected reason=200`), after which it was fine again for a
+     while. The same happened all afternoon: good for 1–2 minutes after
+     every (re)connect, then deaf for a minute or so, with or without power
+     save. In such a period the first console request does not reach the
+     unit at all (122 s, client timeout) — so the fix below makes the console
+     quick **while the unit is reachable**; it does not make this unit
+     reachable. A 1.3.10 unit on the same AP was fine throughout. Still open
+     on the bench: antenna, position, the nine NE301 hotspots within a metre
+     of it, the AP's handling of this station. In the evening, with the
+     broker reachable and the log throttle below in (`b6129686a5b8`), two
+     runs in which the unit was left alone — 17 and 16 minutes — stayed
+     reachable throughout: the power-save pattern (ping minimum 50–65 ms)
+     but no deaf minute and no beacon timeout. Whether the broker or the
+     time of day made the difference is not known.
+
+  *The fix.* The radio stays awake while something talks to the unit.
+  `wifi_radio_awake_kick()` turns power save off and keeps it off for 30 s
+  (`WIFI_AWAKE_HOLD_US`) after the latest call, then puts it back. Called
+  for every console request (`httpd` `open_fn`; keep-alive is off, so that is
+  before the first byte of each request is read), each chunk of an
+  `uploadFrame` or a firmware upload, a URL fetch and an OTA download (the
+  former `throughput boost`, now one state machine that re-applies the
+  setting after every `esp_wifi_start()`), a telemetry publish over 16 KB
+  (the 160 KB preview) and every downlink command. Idle behaviour is
+  unchanged: power save is back 30 s after the last request.
+
+  On hardware (image sha256 prefix `8df58de37634`, one bench unit): the serial
+  log shows `power save off (traffic)` on every first request and `power
+  save on` 30.0 s after the last one, as designed. With the console in use
+  right after boot: page 2.51 s (the first one), then 0.90 and 0.78 s;
+  `getDevInfo` 0.09 s. **Not shown on this unit:** a quick console after
+  idle — the unit was deaf after the 5 idle minutes of the check and the
+  first page timed out (see 2). `tools/fix_verification.py --radio-awake`
+  (opt-in via `qa_gate.py --radio-awake`; not in the default candidate gate
+  until it passes on a stable unit) idles for 120 s and then requires the
+  first page in ≤ 8 s, the next three in ≤ 2 s each and a 960000-byte
+  `uploadFrame` in ≤ 150 s including the refresh; unreachable-after-idle
+  (no ICMP) is SKIPPED. It has **not** been seen to pass on any unit yet.
+  `wifi_ps_apply()` serializes decide → `esp_wifi_set_ps` → `s_psCur` on a
+  mutex so a timer expiry and a kick cannot leave the hold set while the
+  driver is back in `MIN_MODEM`.
+
+- **A broker that stays away wrote one event every 5 s.** Errors were
+  already rate-limited (one line per 5 min for an unchanged error), but the
+  `disconnected` line that followed each throttled error was not: with the
+  broker down the 48 KB event log held nothing else after an hour, and
+  sector 0 of the log partition was erased every 8 lines (about 2000 times a
+  day). Now one `disconnected` per outage, then at most every five minutes,
+  as `still away after N attempts`.
+
+- **A full event log was erased and rewritten for every single event.**
+  Compaction kept the last 48 KB, so at the cap the next line did not fit
+  and the event after it compacted again — read 48 KB, erase all 64 KB,
+  write 48 KB. Together with the flood above (one line every 5 s) that was
+  17,280 full erases a day: one sector's 100,000 erase cycles in five days,
+  with interrupts off each time. The bench unit was in this state from
+  16:40 to 17:21 on 2026-11-30 (its log was full at boot). Now a compaction
+  leaves a quarter of the cap free (205 lines of 60 bytes before the next
+  one) and runs at most once in half an hour; events that arrive while the
+  log is full again are counted, not written, and one line then says how
+  many. The header sector is still rewritten every 8 events when events are
+  rare, at most every five minutes under a flood; lines written in between
+  are recovered at boot (`recover_length()`, as after a power loss). With
+  the MQTT throttle above (one line every five minutes), a broker that stays
+  away rewrites the header sector about once every eight lines (~36 times a
+  day) and full-partition erases at most once per half hour when the log is
+  already at the cap — not 17,280 full erases a day. A drop-note that leaves
+  no room for the original line still honours the compact cooldown. The
+  compaction path itself was not exercised on hardware — the bench unit's
+  log was at 30 KB.
+
+### 中文
+
+- **开机几分钟后，网页控制台要等几分钟、或者根本打不开/传不进**（1.3.11 真机发现，2026-11-30：MAIN+PAGE 关机、MAIN 唤醒后页面能打开但推图片到不了设备，而推 Markdown 很快）。是两件事叠在一起，这里只修了第一件。
+  1. *省电模式让每个网络往返都等一个 beacon。* `WIFI_PS_MIN_MODEM` 下设备只在每个 beacon 前后收听，台架这个蜂窝（AP `Camthink_hi`，2.4 GHz 信道 8，beacon 间隔 102.4 ms，DTIM 1）上量到的正是这样：ping 台架机 8 次全在 105–120 ms（标准差 4.7 ms）——就是 beacon 间隔；而重连后的头一两分钟、以及同一 AP 旁 1.3.10 的那台，同时刻 ping 最小 5–57 ms。75 KB 的控制台首页要 3–78 秒（串口 `error in send : 11`，发送缓冲满 30 秒）；浏览器上传 960000 字节的 `uploadFrame` 卡到浏览器自己放弃（`recv : 11`，随后 `recv : 104`）。Markdown 推送只是几 KB 的 `renderCanvas`，所以看起来像「只有传图不行」。同一台设备，借一次取图把省电关掉 100 秒：7 次采样 ping 最小 3.7–10.9 ms、平均 6.7–14.5 ms，首页 0.26–0.69 秒；省电开回去：好 70 秒，然后最小 26–37 ms 并继续上升。过程中排除掉的：broker（在线时一样）、电脑到 AP 这一段、深睡唤醒后的射频校准（第二次关机唤醒、不带校准存储一样慢，那项改动已撤回）、1.3.10 与 1.3.11 省电设置的差异（没有差异，同样两处 `esp_wifi_set_ps`）、信号弱（每次关联 RSSI −40…−52 dBm，信噪比 43–52 dB）。
+  2. *台架机有一段时间段什么都收不到——未修复，也不是固件设置能解决的。* 省电关着、每 10 秒给它一个小请求时（串口 `Set ps type: 0`），前 80 秒正常（ping 最小 6–13 ms，请求 0.08 秒），随后不再应答；60 秒后驱动报 `bcn_timeout`（25 秒收不到 beacon）并重连（`sta disconnected reason=200`），重连后又好一阵。整个下午都是这样：每次（重）连后好 1–2 分钟，然后「聋」一分钟左右，开不开省电都一样。这种时段里控制台的第一个请求根本到不了设备（等了 122 秒超时）——所以下面的修复让控制台**在设备能收到的时候**变快，但不能让这台设备变得能收到。同一 AP 旁 1.3.10 的那台全程正常。台架上还要查：天线、摆放位置、一米以内的 9 个 NE301 热点、AP 对这台设备的处理。
+
+  *修复。* 有东西在和设备通信时，射频不睡。`wifi_radio_awake_kick()` 关掉省电，并在最后一次调用后保持 30 秒（`WIFI_AWAKE_HOLD_US`），然后恢复。调用点：控制台的每个请求（httpd 的 `open_fn`；keep-alive 是关的，所以这发生在每个请求的第一个字节被读之前）、`uploadFrame` 和固件上传的每个分片、URL 取图和 OTA 下载（原来的 `throughput boost`，现在是同一个状态机，并在每次 `esp_wifi_start()` 之后重新设置一次）、超过 16 KB 的遥测发布（160 KB 预览）、每条下行指令。闲置时行为不变：最后一个请求 30 秒后省电恢复。
+
+  真机（镜像 sha256 前缀 `8df58de37634`，一台台架机）：串口在每个请求到来时打 `power save off (traffic)`，最后一个请求后 30.0 秒打 `power save on`，与设计一致。开机后立刻用控制台：首页第一次 2.51 秒，之后 0.90、0.78 秒；`getDevInfo` 0.09 秒。**这台设备上没能展示的：**闲置之后控制台变快——检查里闲置 5 分钟后设备正处于「聋」的状态，第一个页面请求超时（见第 2 点）。`tools/fix_verification.py --radio-awake`（`qa_gate.py --radio-awake` 可选；稳定设备通过前不进默认 candidate）闲置 120 秒后要求：第一个页面 ≤ 8 秒，随后三个各 ≤ 2 秒，一次 960000 字节的 `uploadFrame` 连刷屏 ≤ 150 秒；闲置后 ICMP 全无应答则 SKIPPED。**尚未在任何设备上看到它通过**。`wifi_ps_apply()` 用互斥串行化 decide → `esp_wifi_set_ps` → `s_psCur`，避免 timer 与 kick 交错后 hold 仍为 true 但驱动已回到 `MIN_MODEM`。傍晚 broker 可达、且带上了下面的事件日志限流（`b6129686a5b8`）时，两次让设备独自待着的 17 分钟和 16 分钟里它一直可达：有省电模式的特征（ping 最小 50–65 ms），但没有出现「聋」的分钟，也没有 beacon 超时。是 broker 还是时段带来的差别，不清楚。
+
+- **broker 一直连不上时，事件日志每 5 秒多一条。** 错误本身早就限流了（同一种错误 5 分钟一条），但被限掉的那次错误之后的 `disconnected` 没有限：broker 不在线一小时，48 KB 的事件日志里就只剩这一种行，日志分区的第 0 扇区每 8 行擦一次（一天约 2000 次）。现在每次断线记一条，之后最多 5 分钟一条，内容为 `still away after N attempts`。
+- **事件日志满了之后，每来一条事件就整区擦写一遍。** 压缩只保留最后 48 KB，所以到上限后下一行又放不下，再来的事件就再次压缩——读 48 KB、擦除整个 64 KB、写回 48 KB。和上面那条每 5 秒一行的洪流加在一起，就是一天 17,280 次整区擦除：一个扇区的 10 万次擦写寿命五天就用完，而且每次擦除期间中断都是关着的。台架机 2026-11-30 的 16:40–17:21 就处于这个状态（开机时日志就是满的）。现在压缩会腾出四分之一上限（60 字节一行能放 205 行才需要下一次压缩），并且半小时最多压缩一次；这期间日志又满了的话，事件只计数不写入，之后用一行说明丢了几条。头部扇区照旧是每 8 条事件重写一次，事件稀疏时行为不变，洪流下最多五分钟一次；这之间写入的行开机会由 `recover_length()` 找回（和断电后一样）。有了上面的 MQTT 限流（五分钟一行），broker 一直连不上时头部扇区大约每 8 行重写一次（一天约 36 次），整区擦除在已满时最多半小时一次——而不是一天 17,280 次。丢弃摘要写完后若原行仍放不下，同样遵守压缩冷却。压缩路径本身没有在真机上跑到——台架机的日志当时是 30 KB。
+- **控制台「适应方式」默认改为「完整显示」**（原为「铺满裁切」；2026-11-30 按真机使用反馈修改：大多数图片被裁掉）。形状与面板不同的图片现在完整显示、两侧或上下留白；「铺满裁切」和「拉伸」仍是一键可选。这个选择不做记忆，每次打开都是「完整显示」。设备自己拉取的两条路（`displayUrl`、MQTT `display_url`）仍按铺满裁切适配：那是固件里的抖动，本次没有改。
+- **全模块审计后续（稳定性/隐私/加固；API 鉴权仍未做）。** SoftAP/BLE 闲置触达无法越过 15 分钟硬上限；SoftAP 推图不再与 MQTT bringup 死锁；重型拆建改到 `wifi_bg`；恢复出厂清空 `lastfrm`；`proxyImage`/`displayUrl` 拦截回环与私网字面量 IP；OTA 校验 `project_name == "ek410"`；休眠/OTA/MQTT/按键等 P1 与配置并发等 P2 一并收口。另补：CT-Prov wifi+mqtt 原子回滚、BLE 仅在存完 mqtt 后关窗、httpd 开/关 SoftAP·BLE 失败走 `wifi_*_bg`、BLE stop 等 worker 至 10 s、`display_url` 仅 MQTT 任务回 ack、休眠等待 URL/proxy 传输结束、subscribe/ACL 失败不再 3 s 死循环重连。审查收口：URL http init 失败清 `s_netFetchBusy`、`sleep_now_ack` 绑定、`wifi_on_external_stop`、panel 后复测 OTA、kind-11 restore、OTA 长度对账、`s_netFetchBusy` 先于 TLS、uploadFirmware 与 setMqttParam 闩清除等。仍延后：HTTP 鉴权、每机 SoftAP 密码、Secure Boot / Flash 加密。
+
+### Fixed (audit follow-ups)
+
+- **Full-module audit follow-ups (stability / privacy / hardening; no API
+  auth yet).** SoftAP/BLE idle touch can no longer push past the 15 min hard
+  cap (`idleSec` capped too). SoftAP `uploadFrame` no longer deadlocks httpd
+  against MQTT bringup (`mqtt_restore_after_temp_stop` is non-blocking).
+  Heavy SoftAP/BLE/httpd work runs on a `wifi_bg` worker, not inside
+  `esp_timer`. Factory reset clears `lastfrm`; stream/commit share a mutex.
+  `proxyImage` / `displayUrl` block loopback and private literal IPs (and
+  redirects); local/URL OTA requires `project_name == "ek410"`;
+  `ota_selfcheck` needs reachability (panel OK preferred; web_up escape if
+  panel probe flakes). Sleep: timer-wake failure restores radio/services;
+  hibernate button wake re-arms `wakeSec`; power-off closes SoftAP first;
+  CYCLE re-arms when a prov post is dropped. SoftAP STA disconnect
+  reconnects; BLE close is reentrant-safe; MQTT `set_power` matches HTTP
+  `policyGiven`; sleep/hibernate ACK only after `sleep_now()` accepts;
+  uploadFirmware claims OTA before stopping MQTT; per-job MQTT ack. Plus P2
+  polish (open Wi-Fi password clear, `caPem` clear reconnect, wakeUrl
+  overflow error, 32-byte SSID via memcpy into `wifi_config_t`, QR/battery
+  locks, LED I2C skip, BLE frag reject indication, restart waits for panel
+  idle). Also: CT-Prov wifi+mqtt NVS rollback, BLE exit only after mqtt save
+  (two-step wifi→mqtt stays open), httpd SoftAP/BLE fallbacks use
+  `wifi_*_bg`, BLE stop waits up to 10 s for the worker, `display_url` acks
+  only for MQTT-originated jobs, sleep waits for URL/proxy transfers,
+  subscribe/ACL failure stops the 3 s reconnect loop until mqtt is re-saved.
+  Review follow-ups: clear `s_netFetchBusy` on URL http-init fail; sleep ACK
+  after accept; `last_frame_clear` under stream mutex; URL OTA follows
+  redirects with per-hop `url_guard` (no `esp_https_ota`); SoftAP-only
+  radio-awake; `wifi_bg` queue depth 8; timer-wake recover calls
+  `wifi_on_external_start`; `url_guard` CGNAT/multicast + DNS fail-closed;
+  power_off refuse re-arms CYCLE via `sleep_kick`. Re-review: `sleep_now_ack`
+  binds before spawn; `wifi_on_external_stop` after sleep `esp_wifi_stop`;
+  re-check `ota_busy` after panel wait; kind-11 OTA drop restores runtime;
+  URL OTA Content-Length vs written; `s_netFetchBusy` before TLS prepare;
+  uploadFirmware cancels sleep only after mqtt_stop. Still deferred: HTTP API
+  auth, per-unit SoftAP password, Secure Boot / flash encryption.
+
+### Changed
+
+- **The console's Fit defaults to Contain** (was Cover; asked for on hardware
+  on 2026-11-30: most pictures were cropped). A picture whose shape differs
+  from the panel's is now shown whole, with white bands; Cover and Stretch
+  stay one tap away. The choice is not remembered — every visit starts with
+  Contain. The paths the device fetches itself (`displayUrl`, MQTT
+  `display_url`) still fit by cover: that is the firmware's dither, not
+  changed here.
+
+### Added (tools)
+
+- **`tools/frame_convert.py`: dithering, fit and portrait.** `--dither` is
+  serpentine Floyd–Steinberg on the panel's six inks with the firmware's rule
+  (a near-neutral pixel takes black or white only). `--dither console` is
+  the web console's own pipeline, checked pixel for pixel against it in a
+  JavaScript engine — with the result that the console's dither has no rule
+  for grey: a mid-grey comes out as speckle of white, yellow, red, blue and
+  green, because the panel's colour inks are dark. Also `--fit
+  contain|cover|stretch`, `--portrait` (1200×1600, logical = native) and
+  `unpack()`, the inverse, for previews and comparisons. The host test covers
+  the grey rule, the tone of grey, both orientations and `unpack()`. Three
+  knobs of the grey rule came out of a dashboard rendered by a server on
+  2026-11-30: `--grey-spread` (the firmware's 8 calls a cream or grey-blue
+  page background a colour, and black and yellow dots turned it dark and
+  dirty — 32 keeps it grey), `--white-from` (a grey at least this light is
+  plain white: shadows and light fills without dots) and `--pattern bayer`
+  (regular dots instead of grain for the greys that keep dots). On that
+  dashboard colour dots fell from 4.96 % to 1.43 % of the picture.
+
+- **`tools/frame_convert.py`：抖动、适配方式、竖屏。** `--dither` 是在面板六种墨水上的蛇形 Floyd–Steinberg，带固件那条规则（近中性的像素只取黑白）。`--dither console` 是网页控制台自己的流程，在 JS 引擎里和它逐像素比对过——结果是控制台的抖动没有灰度规则：中灰会变成白、黄、红、蓝、绿的斑点，因为面板的彩色墨水偏暗。另有 `--fit contain|cover|stretch`、`--portrait`（1200×1600，逻辑即原生）和反向的 `unpack()`（做预览和比对用）。主机测试覆盖了灰度规则、灰阶保持、两个方向和 `unpack()`。灰度规则的三个参数来自 2026-11-30 一个服务端渲染的看板：`--grey-spread`（固件的 8 会把米色、灰蓝的页面底色当成彩色，用黑点和黄点去凑，整片变暗变脏；32 则按灰处理）、`--white-from`（亮到这个程度的灰直接是白：阴影和浅色填充不再有点）、`--pattern bayer`（剩下仍有点的灰用规则点阵而不是颗粒）。在那个看板上彩色点从 4.96% 降到 1.43%。
+
 ## [1.3.11] — 2026-11-27
 
 Five firmware fixes, one feature and one button change — for what leaving

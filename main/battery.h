@@ -11,6 +11,9 @@
 extern "C" {
 #endif
 
+/** Create the sample mutex early (call once from app_main). */
+void battery_open(void);
+
 /* Pack voltage in mV (after divider restore), or -1 on failure. */
 int battery_read_mv(void);
 
