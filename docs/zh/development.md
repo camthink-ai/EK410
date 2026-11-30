@@ -66,7 +66,7 @@ git tag -a vX.Y.Z -m "EK410 vX.Y.Z"
 ```
 
 - **MAJOR** 破坏协议；**MINOR** 兼容新功能；**PATCH** 修复
-- Tag 格式：`vX.Y.Z`（如 `v1.3.10`）
+- Tag 格式：`vX.Y.Z`（如 `v1.3.11`）
 - 勿轻易改 `deviceId` 生成逻辑（NeoMind 身份）
 
 ## 工具

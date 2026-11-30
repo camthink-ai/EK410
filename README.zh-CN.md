@@ -8,7 +8,7 @@
 
 [![Platform](https://img.shields.io/badge/platform-ESP32--C61-blue)]()
 [![ESP-IDF](https://img.shields.io/badge/ESP--IDF-5.5-orange)]()
-[![Version](https://img.shields.io/badge/version-1.3.10-blue)](VERSION)
+[![Version](https://img.shields.io/badge/version-1.3.11-blue)](VERSION)
 [![License](https://img.shields.io/badge/license-Dual--License-red)](LICENSE)
 
 **CamThink** 7.09″ Spectra 6 电子墨水屏固件。
@@ -19,8 +19,8 @@
 |---|---|
 | **产品** | EK410 · CamThink 电子墨水屏 |
 | **主控** | ESP32-C61HR2 · 16MB Flash · 2MB PSRAM |
-| **面板** | Spectra 6 · 逻辑 1600×1200 · 六色 |
-| **固件** | [`VERSION`](VERSION) → **1.3.10** |
+| **面板** | Spectra 6 · 逻辑 1600×1200（网页亦可 1200×1600）· 六色 |
+| **固件** | [`VERSION`](VERSION) → **1.3.11** |
 | **平台** | [NeoMind](https://wiki.camthink.ai) · 设备类型 `ek410_Eink` |
 | **源码** | [github.com/camthink-ai/EK410](https://github.com/camthink-ai/EK410) |
 
@@ -47,19 +47,20 @@ EK410 是偏电池场景的墨水屏终端：SoftAP / BLE 配网、内嵌 Web、
 
 ## 功能
 
-- **SoftAP + Web** — Wi‑Fi / MQTT / 图片 / 画布 / Markdown / 电源 / OTA
+- **SoftAP + Web** — Wi‑Fi / MQTT / 图片 / 画布 / Markdown / 电源 / OTA；Display **横 / 竖**画布（默认 1600×1200；竖屏 1200×1600）
 - **[NeoLinker](https://github.com/camthink-ai/NeoLinker) CT-Prov** — SoftAP HTTP + BLE GATT（单镜像，SoftAP XOR BLE）
-- **显示** — 整帧上传、URL 拉取、画布、Markdown；上次画面存 `lastfrm`
-- **NeoMind MQTT** — `device/ek410_Eink/{deviceId}/uplink|downlink`
-- **电源** — 常开 / 定时刷新（`sleepMin` + `wakeSec`）/ 休眠；深睡关灯与面板供电
-- **可靠性** — Wi‑Fi 指数退避重连；MQTT 自动重连；硬件 RESET 退出配网并恢复上次画面（无内容则 CamThink logo）
+- **显示** — 整帧上传、URL 拉取、画布、Markdown；JPEG EXIF 方向；上次画面存 `lastfrm`
+- **NeoMind MQTT** — `device/ek410_Eink/{deviceId}/uplink|downlink`；平时瘦心跳（仅帧变更后带预览）；全刷期间暂停 MQTT
+- **电源** — 常开 / 定时刷新（`sleepMin` + `wakeSec`）/ 休眠；MAIN+PAGE 关机；深睡关灯与面板供电
+- **可靠性** — Wi‑Fi 指数退避重连；退出 BLE 后恢复 MQTT；刷屏中 `uploadFrame` 立刻回 `panel busy`；硬件 RESET 退出配网并恢复上次画面（无内容则 CamThink logo）
 
 ### SoftAP 推图
 
 1. 本地上传 **或** URL → 设备 `proxyImage`（STA）→ 内容预览  
 2. 适应方式 / 六色预览 → **推屏** → 浏览器量化 → `uploadFrame`  
+3. 模式 Tab 旁可选 **横 / 竖**（浏览器 `localStorage`）；Overview 同步  
 
-MQTT / 唤醒 URL 仍走设备侧 `displayUrl`。
+MQTT / 唤醒 URL 仍走设备侧 `displayUrl`（固件逻辑坐标仍为横屏）。
 
 ---
 
@@ -68,18 +69,18 @@ MQTT / 唤醒 URL 仍走设备侧 `displayUrl`。
 | 操作 | 行为 |
 |------|------|
 | **MAIN** 长按约 2.5s | 开 SoftAP（`EK410_<MAC6>` / `12345678` → `http://192.168.4.1`）· 蓝 |
+| **MAIN** 短按 | 热点或 BLE 开着时退出；否则只重新布防 CYCLE 在线窗 |
 | **PAGE** 长按约 2.5s | 进入 / 退出 BLE CT-Prov · 青 |
-| **MAIN+PAGE** 长按约 6s | 恢复出厂（保留 device id；双键需持续按住满 6 秒） |
-| 深睡 **MAIN** | 唤醒 → SoftAP |
-| 深睡 **PAGE** | 唤醒 → BLE |
-| 深睡定时器 | cycle 唤醒（可选唤醒图 + 在线窗） |
+| **MAIN+PAGE** 按住约 2.5s 松手 | 关机（深睡；**仅 MAIN** 可唤醒） |
+| **MAIN+PAGE** 按住 ≥ 约 6s | 恢复出厂（覆盖关机；保留 device id） |
+| 深睡 **MAIN** / **PAGE** / 定时器 | 只唤醒并重新联网 — **不会**自动开 SoftAP 或 BLE |
 | 硬件 **RESET** | 退出 SoftAP/BLE handoff · 恢复上次画面 |
 | 芯片 **BOOT**（IO9） | 开机约 50 ms 时读到低电平则恢复出厂（检修用）。IO9 是启动模式选择脚：复位全程按住会进入 ROM 下载模式 |
 
 | 灯色 | 含义 |
 |------|------|
 | 蓝闪 | SoftAP 配网 |
-| 橙闪 | 正在连接 / 重连 Wi‑Fi |
+| 橙闪 | 正在连接 / 重连 Wi‑Fi（深睡唤醒后开机刷屏期间也是橙闪） |
 | 青闪 | BLE 配网 |
 | 绿灯常亮 | 正常运行（STA 已连接）或未配网待机 |
 | 红色短闪 | 故障（配网 / OTA / 面板），不会常亮 |
@@ -94,9 +95,11 @@ SoftAP / BLE 空闲自动关闭：**2 分钟**（有操作会续期）；即使�
 
 | 模式 | 行为 |
 |------|------|
-| `always` | 常醒；`sleepNow` → 深睡，MAIN（→ SoftAP）或 PAGE（→ BLE）唤醒 |
+| `always` | 常醒；`sleepNow` 或 MAIN+PAGE 关机 → 深睡，直到按键 / 定时器唤醒 |
 | `cycle` | 醒来后在线 `wakeSec` 秒（30–600，默认 **120**），再睡 `sleepMin` 分钟。开机后一直连不上网络也会在最长窗口（600 秒）后休眠，路由器不在也不会耗尽电池 |
 | `hibernate` | 睡到 MAIN/PAGE（保存参数时可能立刻睡；SoftAP 下保存则在热点关闭时睡） |
+
+深睡唤醒只重新连 Wi‑Fi / MQTT。要再开 SoftAP 或 BLE，醒着后长按即可。
 
 ---
 
@@ -147,12 +150,12 @@ EK410/
 | [`VERSION`](VERSION) | 权威版本号 |
 | [`main/version.h`](main/version.h) | 固件内嵌 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 发布说明 |
-| Git tag | `v1.3.10` |
+| Git tag | `v1.3.11` |
 
 ```bash
 python3 tools/bump_version.py --check
-python3 tools/bump_version.py 1.3.10
-git tag -a v1.3.10 -m "EK410 v1.3.10"
+python3 tools/bump_version.py 1.3.11
+git tag -a v1.3.11 -m "EK410 v1.3.11"
 ```
 
 ---

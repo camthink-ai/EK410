@@ -72,7 +72,7 @@ Rules:
 - **MAJOR** — breaking MQTT/HTTP contracts or panel protocol
 - **MINOR** — new features, backward compatible
 - **PATCH** — fixes / polish
-- Git tags: `v` + SemVer (`vX.Y.Z`, e.g. `v1.3.10`)
+- Git tags: `v` + SemVer (`vX.Y.Z`, e.g. `v1.3.11`)
 - Do not change `deviceId` generation lightly — it is the NeoMind identity
 
 ## Tools

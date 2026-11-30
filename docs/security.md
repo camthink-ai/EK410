@@ -2,7 +2,7 @@
 
 Source: [github.com/camthink-ai/EK410](https://github.com/camthink-ai/EK410)
 
-Status as of firmware 1.3.10. Read this before deploying units outside a lab
+Status as of firmware 1.3.11. Read this before deploying units outside a lab
 or before the first production flash.
 
 ## What is protected
