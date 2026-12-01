@@ -81,7 +81,8 @@ def main():
             work, "img_dither_exif", ["img_dither.c", "tools/tests/test_img_dither_orient.c"],
             ["-lm"])))
         for name in ("test_frame_convert.py", "test_img_dither_layout.py", "test_console_dither.py",
-                     "test_qa_lib.py", "test_web.py", "test_fonts.py", "test_repo.py", "test_soak_dryrun.py"):
+                     "test_qa_lib.py", "test_web.py", "test_fonts.py", "test_repo.py",
+                     "test_factory_api.py", "test_soak_dryrun.py"):
             results.append((name[5:-3], *run_py_test(name, env)))
 
     width = max(len(n) for n, _, _ in results)

@@ -118,9 +118,19 @@ static char *op_device_info(int id)
     cJSON *power = cJSON_CreateArray();
     cJSON_AddItemToArray(power, cJSON_CreateString("battery"));
     cJSON_AddStringToObject(data, "device_name", name);
-    cJSON_AddStringToObject(data, "serial_number",
-                            info.deviceId[0] ? info.deviceId : info.mac);
-    cJSON_AddStringToObject(data, "model", CT_PROV_MODEL_NAME);
+    {
+        char sn[FACTORY_SN_MAX + 1] = {0};
+        cfg_factory_sn(sn, sizeof(sn));
+        const char *serial = sn[0] ? sn
+                                   : (info.deviceId[0] ? info.deviceId : info.mac);
+        cJSON_AddStringToObject(data, "serial_number", serial);
+    }
+    {
+        factoryInfo_t fact;
+        cfg_get_factory_info(&fact);
+        cJSON_AddStringToObject(data, "model",
+                                fact.hwModel[0] ? fact.hwModel : CT_PROV_MODEL_NAME);
+    }
     cJSON_AddStringToObject(data, "firmware", "v" EK410_VERSION_STRING);
     cJSON_AddItemToObject(data, "power", power);
     cJSON_AddNumberToObject(data, "protocol_version", 1);

@@ -96,11 +96,12 @@ void wifi_led_refresh(void);
 void wifi_network_services_restore(bool want_mqtt);
 
 /**
- * SoftAP+httpd leave too little internal RAM for the MQTT task stack.
- * Pause httpd (SoftAP radio stays up) → mqtt_start → resume lean httpd.
+ * Pause httpd so MQTT can take a contiguous internal block (SoftAP always;
+ * STA when largest_int is under the MQTT floor). Radio stays up.
+ * Caller MUST resume after the start attempt.
  *
  * wifi_httpd_pause_for_mqtt() return:
- *   1  — pause window owned (stopped httpd, or SoftAP with httpd already down);
+ *   1  — pause window owned (stopped httpd, or httpd already down);
  *        caller MUST resume after MQTT start so watchdog cannot steal heap
  *   0  — BLE owns radio / nothing to claim
  *  -1  — stop did not finish in time; do not start MQTT on this attempt

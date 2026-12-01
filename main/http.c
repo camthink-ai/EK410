@@ -5,6 +5,7 @@
  * GET  /                          embedded single-page config UI
  * GET  /api/v1/system/getDevInfo
  * POST /api/v1/system/setDevInfo          {devName}
+ * POST /api/v1/system/setFactoryInfo      {sn,hwVer,hwModel,country,overwrite?}
  * POST /api/v1/system/setDevReset
  * POST /api/v1/system/setDevFactory
  * GET/POST /api/v1/network/getWifiParam | setWifiParam {ssid,password}
@@ -155,6 +156,14 @@ static esp_err_t get_dev_info_handle(httpd_req_t *req)
     cJSON_AddStringToObject(obj, "devMac", info.mac);
     cJSON_AddStringToObject(obj, "deviceId", info.deviceId);
     {
+        factoryInfo_t fact;
+        cfg_get_factory_info(&fact);
+        cJSON_AddStringToObject(obj, "sn", fact.sn);
+        cJSON_AddStringToObject(obj, "hwVer", fact.hwVer);
+        cJSON_AddStringToObject(obj, "hwModel", fact.hwModel);
+        cJSON_AddStringToObject(obj, "country", fact.country);
+    }
+    {
         char apSsid[33] = {0};
         wifi_get_ap_ssid(apSsid, sizeof(apSsid));
         cJSON_AddStringToObject(obj, "softApSsid", apSsid);
@@ -289,6 +298,66 @@ static esp_err_t set_dev_info_handle(httpd_req_t *req)
     if (err != ESP_OK) {
         return send_err(req, err == ESP_ERR_INVALID_ARG ? "devName too long (max 32 bytes)"
                                                         : "devName save failed");
+    }
+    return send_json(req, "{\"code\":0,\"msg\":\"ok\"}");
+}
+
+/* Line burn-in: SN / hw fields in NVS "factory" (survives setDevFactory).
+ * SN is write-once; overwrite=true is accepted only while SoftAP is up. */
+static esp_err_t set_factory_info_handle(httpd_req_t *req)
+{
+    char *body = read_body(req);
+    if (!body) {
+        return send_err(req, "bad body");
+    }
+    cJSON *root = json_guard_parse(body);
+    free(body);
+    if (!root) {
+        return send_err(req, "bad json");
+    }
+
+    factoryInfo_t fact = {0};
+    bool any = false;
+    cJSON *j;
+    j = cJSON_GetObjectItem(root, "sn");
+    if (cJSON_IsString(j) && j->valuestring && j->valuestring[0]) {
+        strlcpy(fact.sn, j->valuestring, sizeof(fact.sn));
+        any = true;
+    }
+    j = cJSON_GetObjectItem(root, "hwVer");
+    if (cJSON_IsString(j) && j->valuestring && j->valuestring[0]) {
+        strlcpy(fact.hwVer, j->valuestring, sizeof(fact.hwVer));
+        any = true;
+    }
+    j = cJSON_GetObjectItem(root, "hwModel");
+    if (cJSON_IsString(j) && j->valuestring && j->valuestring[0]) {
+        strlcpy(fact.hwModel, j->valuestring, sizeof(fact.hwModel));
+        any = true;
+    }
+    j = cJSON_GetObjectItem(root, "country");
+    if (cJSON_IsString(j) && j->valuestring && j->valuestring[0]) {
+        strlcpy(fact.country, j->valuestring, sizeof(fact.country));
+        any = true;
+    }
+    bool overwrite = cJSON_IsTrue(cJSON_GetObjectItem(root, "overwrite"));
+    cJSON_Delete(root);
+
+    if (!any) {
+        return send_err(req, "need sn, hwVer, hwModel, or country");
+    }
+    if (overwrite && !wifi_softap_is_up()) {
+        return send_err(req, "overwrite only while SoftAP is up");
+    }
+
+    esp_err_t err = cfg_set_factory_info(&fact, overwrite);
+    if (err == ESP_ERR_INVALID_ARG) {
+        return send_err(req, "bad factory field (printable ASCII, length)");
+    }
+    if (err == ESP_ERR_INVALID_STATE) {
+        return send_err(req, "sn already set (SoftAP + overwrite to replace)");
+    }
+    if (err != ESP_OK) {
+        return send_err(req, "factory info save failed");
     }
     return send_json(req, "{\"code\":0,\"msg\":\"ok\"}");
 }
@@ -1548,6 +1617,7 @@ static const httpd_uri_t g_handlers[] = {
     { .uri = "/api/v1/system/getDevInfo", .method = HTTP_GET, .handler = get_dev_info_handle },
     { .uri = "/api/v1/system/getDiag", .method = HTTP_GET, .handler = get_diag_handle },
     { .uri = "/api/v1/system/setDevInfo", .method = HTTP_POST, .handler = set_dev_info_handle },
+    { .uri = "/api/v1/system/setFactoryInfo", .method = HTTP_POST, .handler = set_factory_info_handle },
     { .uri = "/api/v1/system/setDevReset", .method = HTTP_POST, .handler = set_dev_reset_handle },
     { .uri = "/api/v1/system/setDevFactory", .method = HTTP_POST, .handler = set_dev_factory_handle },
     { .uri = "/api/v1/network/getWifiParam", .method = HTTP_GET, .handler = get_wifi_param_handle },

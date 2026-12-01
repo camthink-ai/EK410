@@ -18,11 +18,12 @@
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/v1/system/getDevInfo` | `devName`、`devMac`、`deviceId`、`fwVersion`、`ip`、`wifiConnected`、`wifiState`、`mqttConnected`、`mqttStarted`、`mqttReason`、`mqttLastError`、`httpServerUp`、`softapUp`、`bleProvUp`、`softApSsid`（热点开启时另有 `softApPass`）、`provisioned`、`panelOk`、`displayBusy`、`powerMode`、`sleepMin`、`wakeSec`、`uptime_s`、`batterySense` / `batteryMv` / `batteryPercent`、`otaPartition`、`otaPendingVerify`，以及 **`otaState`**（`idle` \| `running` \| `failed`）与失败后的 `otaError` |
+| GET | `/api/v1/system/getDevInfo` | `devName`、`devMac`、`deviceId`、**`sn` / `hwVer` / `hwModel` / `country`**（产线烧录；未写入时为空串）、`fwVersion`、`ip`、`wifiConnected`、`wifiState`、`mqttConnected`、`mqttStarted`、`mqttReason`、`mqttLastError`、`httpServerUp`、`softapUp`、`bleProvUp`、`softApSsid`（热点开启时另有 `softApPass`）、`provisioned`、`panelOk`、`displayBusy`、`powerMode`、`sleepMin`、`wakeSec`、`uptime_s`、`batterySense` / `batteryMv` / `batteryPercent`、`otaPartition`、`otaPendingVerify`，以及 **`otaState`**（`idle` \| `running` \| `failed`）与失败后的 `otaError` |
 | GET | `/api/v1/system/getDiag` | 按需读取的现场诊断（上机验证用）：`heap`（`free`、`minFree`、`freeInt`、`minFreeInt`、`largestInt`、`freeSpiram`、`largestSpiram`，单位字节）和 `stackMin`（各常驻任务历史上最小剩余栈，字节） |
 | POST | `/api/v1/system/setDevInfo` | `{devName}`，UTF‑8 编码 1..32 字节；超长返回错误（`devName too long (max 32 bytes)`） |
+| POST | `/api/v1/system/setFactoryInfo` | 产线写入 NVS 命名空间 `factory`（`setDevFactory` 不清）：`{sn?,hwVer?,hwModel?,country?,overwrite?}`。四个字符串至少填一个；可打印 ASCII、无空格；长度分别 ≤ 32 / 16 / 24 / 8。`sn` 只写一次——改写需 `overwrite:true` **且** SoftAP 已开 |
 | POST | `/api/v1/system/setDevReset` | 重启 |
-| POST | `/api/v1/system/setDevFactory` | 清除配置、蓝牙配对与事件日志（保留 `deviceId`），然后重启 |
+| POST | `/api/v1/system/setDevFactory` | 清除 `epcfg` 配置、蓝牙配对与事件日志（保留 `deviceId` 与 `factory` 命名空间的 SN/硬件字段），然后重启 |
 | POST | `/api/v1/system/setDevUpgrade` | `{url}`（≤ 511 字符），仅 HTTPS OTA。下载开始**之前**就返回 `{code:0}`：请轮询 `getDevInfo.otaState`，`failed` 时带 `otaError`，否则设备重启进入新固件。升级失败后设备自行恢复 MQTT 与休眠排程 |
 | POST | `/api/v1/system/uploadFirmware` | 原始 `application/octet-stream` 应用镜像，200 KB – 4 MB，必须带 `Content-Length`；另有升级在进行时返回 `ota busy` |
 | GET | `/api/v1/system/getEventLogMeta` | `{present,bytes,seq,capBytes,keepDays,timeOk}` |

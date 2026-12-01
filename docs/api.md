@@ -18,11 +18,12 @@ Product-facing API notes and examples: [CamThink Wiki · HTTP API](https://wiki.
 
 | Method | Path | Notes |
 |--------|------|-------|
-| GET | `/api/v1/system/getDevInfo` | `devName`, `devMac`, `deviceId`, `fwVersion`, `ip`, `wifiConnected`, `wifiState`, `mqttConnected`, `mqttStarted`, `mqttReason`, `mqttLastError`, `httpServerUp`, `softapUp`, `bleProvUp`, `softApSsid` (plus `softApPass` while the SoftAP is up), `provisioned`, `panelOk`, `displayBusy`, `powerMode`, `sleepMin`, `wakeSec`, `uptime_s`, `batterySense` / `batteryMv` / `batteryPercent`, `otaPartition`, `otaPendingVerify`, **`otaState`** (`idle` \| `running` \| `failed`) and `otaError` after a failed attempt |
+| GET | `/api/v1/system/getDevInfo` | `devName`, `devMac`, `deviceId`, **`sn` / `hwVer` / `hwModel` / `country`** (line-burned; empty string when unset), `fwVersion`, `ip`, `wifiConnected`, `wifiState`, `mqttConnected`, `mqttStarted`, `mqttReason`, `mqttLastError`, `httpServerUp`, `softapUp`, `bleProvUp`, `softApSsid` (plus `softApPass` while the SoftAP is up), `provisioned`, `panelOk`, `displayBusy`, `powerMode`, `sleepMin`, `wakeSec`, `uptime_s`, `batterySense` / `batteryMv` / `batteryPercent`, `otaPartition`, `otaPendingVerify`, **`otaState`** (`idle` \| `running` \| `failed`) and `otaError` after a failed attempt |
 | GET | `/api/v1/system/getDiag` | On-demand diagnostics for validating a build on hardware: `heap` (`free`, `minFree`, `freeInt`, `minFreeInt`, `largestInt`, `freeSpiram`, `largestSpiram` — bytes) and `stackMin` (smallest free stack ever seen, bytes, per long-lived task) |
 | POST | `/api/v1/system/setDevInfo` | `{devName}` — 1..32 bytes of UTF‑8; longer names are rejected (`devName too long (max 32 bytes)`) |
+| POST | `/api/v1/system/setFactoryInfo` | Line burn-in into NVS namespace `factory` (survives `setDevFactory`): `{sn?,hwVer?,hwModel?,country?,overwrite?}`. At least one of the four strings; printable ASCII without spaces; lengths ≤ 32 / 16 / 24 / 8. `sn` is write-once — a different value needs `overwrite:true` **and** SoftAP up |
 | POST | `/api/v1/system/setDevReset` | reboot |
-| POST | `/api/v1/system/setDevFactory` | wipe config, BLE bonds and the event log (keeps `deviceId`), then reboot |
+| POST | `/api/v1/system/setDevFactory` | wipe `epcfg` config, BLE bonds and the event log (keeps `deviceId` and the `factory` namespace SN/hw fields), then reboot |
 | POST | `/api/v1/system/setDevUpgrade` | `{url}` (≤ 511 chars) — HTTPS-only OTA. Replies `{code:0}` **before** the download: poll `getDevInfo.otaState`; `failed` carries `otaError`, otherwise the device reboots into the new image. A failed attempt restores MQTT and the sleep schedule by itself |
 | POST | `/api/v1/system/uploadFirmware` | raw `application/octet-stream` app image, 200 KB – 4 MB, `Content-Length` required; refused with `ota busy` while another OTA is running |
 | GET | `/api/v1/system/getEventLogMeta` | `{present,bytes,seq,capBytes,keepDays,timeOk}` |

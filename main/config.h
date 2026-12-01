@@ -48,6 +48,20 @@ typedef struct {
     char panel[24];
 } devInfo_t;
 
+/* Line-burned identity in NVS namespace "factory" — survives cfg_factory_reset.
+ * SoftAP / HTTP setFactoryInfo writes; empty strings mean "unset". */
+#define FACTORY_SN_MAX      32
+#define FACTORY_HW_MAX      16
+#define FACTORY_MODEL_MAX   24
+#define FACTORY_COUNTRY_MAX 8
+
+typedef struct {
+    char sn[FACTORY_SN_MAX + 1];
+    char hwVer[FACTORY_HW_MAX + 1];
+    char hwModel[FACTORY_MODEL_MAX + 1];
+    char country[FACTORY_COUNTRY_MAX + 1];
+} factoryInfo_t;
+
 /* Power / sleep policy (NVS). Default = always-on. */
 typedef enum {
     POWER_MODE_ALWAYS = 0,      /* stay awake; sleep_now = until MAIN */
@@ -139,8 +153,23 @@ void cfg_get_power_attr(powerAttr_t *p);
 esp_err_t cfg_set_power_attr(const powerAttr_t *p);
 
 /** Wipe `epcfg` + the NimBLE bond store (device id preserved) and the event
- * log. Returns ESP_OK or an NVS error (nothing is rebooted on failure). */
+ * log. Does **not** touch NVS namespace `factory` (SN / hw fields). Returns
+ * ESP_OK or an NVS error (nothing is rebooted on failure). */
 esp_err_t cfg_factory_reset(void);
+
+/** Read line-burned factory fields (empty strings when unset). */
+void cfg_get_factory_info(factoryInfo_t *out);
+/** Copy SN only (empty if unset). */
+void cfg_factory_sn(char *out, size_t len);
+/** True when a non-empty SN is stored. */
+bool cfg_factory_sn_present(void);
+/**
+ * Persist factory fields. Only non-empty `in` fields are written.
+ * SN is write-once: a second different value needs `overwrite` (line rework;
+ * HTTP allows overwrite only while SoftAP is up). Returns ESP_ERR_INVALID_ARG
+ * on bad length/charset, ESP_ERR_INVALID_STATE when SN is locked.
+ */
+esp_err_t cfg_set_factory_info(const factoryInfo_t *in, bool overwrite);
 
 /**
  * Legacy NVS flag from the dual-SKU era (reboot into BLE-only image).

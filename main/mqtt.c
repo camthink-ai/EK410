@@ -361,6 +361,13 @@ bool mqtt_publish_telemetry(void)
     cJSON_AddStringToObject(root, "type", "telemetry");
     cJSON_AddStringToObject(root, "devName", devName);
     cJSON_AddStringToObject(root, "deviceId", deviceId);
+    {
+        char sn[FACTORY_SN_MAX + 1] = {0};
+        cfg_factory_sn(sn, sizeof(sn));
+        if (sn[0]) {
+            cJSON_AddStringToObject(root, "sn", sn);
+        }
+    }
     cJSON_AddStringToObject(root, "clientId", clientId);
     cJSON_AddStringToObject(root, "ip", ip);
     cJSON_AddNumberToObject(root, "rssi_dbm", rssi);
@@ -1284,11 +1291,15 @@ static void mqtt_bringup_task(void *arg)
         }
 
         /*
-         * SoftAP only: pause httpd briefly so MQTT can grab a contiguous
-         * internal block. STA/LAN must keep the web up — pausing then failing
-         * to resume leaves 192.168.x.x dead and looks like a "reboot".
+         * SoftAP always pauses httpd before MQTT (radio+httpd leave the
+         * largest internal block too small). STA/LAN only pauses when the
+         * largest block is already under the MQTT floor — otherwise the web
+         * stays up. Resume arms httpd retry if start fails, so LAN recovers.
+         * Bench (1.3.12): STA deferred forever at largest_int=6400 with
+         * freeInt≈20KB until this path also paused httpd.
          */
-        if (peek.host[0] && softap) {
+        if (peek.host[0] &&
+            (softap || !internal_heap_ready_for(need_stack))) {
             int pr = wifi_httpd_pause_for_mqtt();
             if (pr < 0) {
                 ESP_LOGW(TAG, "defer start — httpd pause incomplete");
@@ -1307,13 +1318,6 @@ static void mqtt_bringup_task(void *arg)
                     break;
                 }
                 vTaskDelay(pdMS_TO_TICKS(50));
-            }
-        } else if (peek.host[0] && !internal_heap_ready_for(need_stack)) {
-            for (int i = 0; i < 30 && !internal_heap_ready_for(need_stack); i++) {
-                if (wifi_ble_prov_busy()) {
-                    break;
-                }
-                vTaskDelay(pdMS_TO_TICKS(100));
             }
         }
 

@@ -25,8 +25,43 @@
 
 #define TAG "-->CFG"
 #define NS "epcfg"
+/* Survives cfg_factory_reset — line-burned SN / hw fields only. */
+#define FACTORY_NS "factory"
 
 static devInfo_t g_devInfo = {0};
+static factoryInfo_t g_factory = {0};
+
+static bool factory_field_ok(const char *s, size_t max_len)
+{
+    if (!s || s[0] == '\0' || strlen(s) > max_len) {
+        return false;
+    }
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        /* Printable ASCII without space — barcode / label safe. */
+        if (*p < 0x21 || *p > 0x7e) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void factory_load_cache(void)
+{
+    memset(&g_factory, 0, sizeof(g_factory));
+    nvs_handle_t h;
+    if (nvs_open(FACTORY_NS, NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    size_t len = sizeof(g_factory.sn);
+    (void)nvs_get_str(h, "sn", g_factory.sn, &len);
+    len = sizeof(g_factory.hwVer);
+    (void)nvs_get_str(h, "hwVer", g_factory.hwVer, &len);
+    len = sizeof(g_factory.hwModel);
+    (void)nvs_get_str(h, "hwModel", g_factory.hwModel, &len);
+    len = sizeof(g_factory.country);
+    (void)nvs_get_str(h, "country", g_factory.country, &len);
+    nvs_close(h);
+}
 
 static void ensure_device_identity(void)
 {
@@ -95,6 +130,8 @@ void config_open(void)
         ESP_ERROR_CHECK(nvs_flash_erase());
         ESP_ERROR_CHECK(nvs_flash_init());
     }
+
+    factory_load_cache();
 
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
@@ -744,9 +781,122 @@ void cfg_ble_idle_sec_set(int sec)
     nvs_close(h);
 }
 
+void cfg_get_factory_info(factoryInfo_t *out)
+{
+    if (!out) {
+        return;
+    }
+    *out = g_factory;
+}
+
+void cfg_factory_sn(char *out, size_t len)
+{
+    if (!out || len == 0) {
+        return;
+    }
+    strlcpy(out, g_factory.sn, len);
+}
+
+bool cfg_factory_sn_present(void)
+{
+    return g_factory.sn[0] != '\0';
+}
+
+esp_err_t cfg_set_factory_info(const factoryInfo_t *in, bool overwrite)
+{
+    if (!in) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    bool any = false;
+    if (in->sn[0]) {
+        if (!factory_field_ok(in->sn, FACTORY_SN_MAX)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        any = true;
+    }
+    if (in->hwVer[0]) {
+        if (!factory_field_ok(in->hwVer, FACTORY_HW_MAX)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        any = true;
+    }
+    if (in->hwModel[0]) {
+        if (!factory_field_ok(in->hwModel, FACTORY_MODEL_MAX)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        any = true;
+    }
+    if (in->country[0]) {
+        if (!factory_field_ok(in->country, FACTORY_COUNTRY_MAX)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        any = true;
+    }
+    if (!any) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (in->sn[0] && g_factory.sn[0] && strcmp(g_factory.sn, in->sn) != 0 && !overwrite) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(FACTORY_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    do {
+        if (in->sn[0]) {
+            if ((err = nvs_set_str(h, "sn", in->sn)) != ESP_OK) {
+                break;
+            }
+        }
+        if (in->hwVer[0]) {
+            if ((err = nvs_set_str(h, "hwVer", in->hwVer)) != ESP_OK) {
+                break;
+            }
+        }
+        if (in->hwModel[0]) {
+            if ((err = nvs_set_str(h, "hwModel", in->hwModel)) != ESP_OK) {
+                break;
+            }
+        }
+        if (in->country[0]) {
+            if ((err = nvs_set_str(h, "country", in->country)) != ESP_OK) {
+                break;
+            }
+        }
+        err = nvs_commit(h);
+    } while (0);
+    nvs_close(h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "factory info persist failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    if (in->sn[0]) {
+        strlcpy(g_factory.sn, in->sn, sizeof(g_factory.sn));
+    }
+    if (in->hwVer[0]) {
+        strlcpy(g_factory.hwVer, in->hwVer, sizeof(g_factory.hwVer));
+    }
+    if (in->hwModel[0]) {
+        strlcpy(g_factory.hwModel, in->hwModel, sizeof(g_factory.hwModel));
+    }
+    if (in->country[0]) {
+        strlcpy(g_factory.country, in->country, sizeof(g_factory.country));
+    }
+    ESP_LOGI(TAG, "factory info saved sn=%s hwVer=%s hwModel=%s country=%s",
+             g_factory.sn[0] ? g_factory.sn : "-",
+             g_factory.hwVer[0] ? g_factory.hwVer : "-",
+             g_factory.hwModel[0] ? g_factory.hwModel : "-",
+             g_factory.country[0] ? g_factory.country : "-");
+    return ESP_OK;
+}
+
 esp_err_t cfg_factory_reset(void)
 {
-    /* Keep burned device identity so SoftAP / NeoMind deviceId stay stable. */
+    /* Keep burned device identity so SoftAP / NeoMind deviceId stay stable.
+     * Namespace "factory" (SN / hw) is not opened here — line data stays. */
     char uid[17] = {0};
     char cid[64] = {0};
     nvs_handle_t h;
@@ -799,7 +949,7 @@ esp_err_t cfg_factory_reset(void)
     }
     evtlog_clear();
     last_frame_clear();
-    evtlog_event("BOOT", "factory reset (uid preserved)");
-    ESP_LOGW(TAG, "factory reset done (uid preserved)");
+    evtlog_event("BOOT", "factory reset (uid+factory SN preserved)");
+    ESP_LOGW(TAG, "factory reset done (uid + factory ns preserved)");
     return ESP_OK;
 }

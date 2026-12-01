@@ -1117,6 +1117,7 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
           </div>
           <div class="detail-line">
             <span>MAC <strong>—</strong></span>
+            <span><span data-i18n="ov.sn">SN</span> <strong id="ovSnVal">—</strong></span>
             <span><span data-i18n="ov.fw">固件</span> <strong>—</strong></span>
             <span><span data-i18n="ov.part">分区</span> <strong>—</strong></span>
             <span><span data-i18n="ov.sleep">休眠</span> <strong id="ovSleepVal" data-i18n="ov.sleep_on">常开</strong></span>
@@ -1523,6 +1524,7 @@ Edge e-paper · 1600×1200
         <div class="sys-block">
           <h2 class="card-title" data-i18n="sys.sec_info">设备信息</h2>
           <div class="row"><label style="min-width:88px">MAC</label><span class="grow meta-val">—</span></div>
+          <div class="row"><label style="min-width:88px" data-i18n="ov.sn">SN</label><span class="grow meta-val" id="sysSnVal">—</span></div>
           <div class="row"><label style="min-width:88px" data-i18n="ov.fw">固件</label><span class="grow meta-val">0.1.0-dev</span></div>
           <div class="row"><label style="min-width:88px" data-i18n="ov.part">分区</label><span class="grow meta-val">ota_0</span></div>
           <div class="row"><label style="min-width:88px" data-i18n="sys.source">源码</label><a class="grow meta-val" href="https://github.com/camthink-ai/EK410" target="_blank" rel="noopener">github.com/camthink-ai/EK410</a></div>
@@ -1639,7 +1641,7 @@ zh:{
   "ov.mqtt_paused":"MQTT 需先连家里 Wi‑Fi","ov.mqtt_heap":"MQTT 堆不足推迟","ov.mqtt_web_first":"配网页优先，MQTT 即将恢复","ov.mqtt_connecting":"MQTT 连接中","ov.bat_na":"电量不可用",
   "ov.wlan_off":"WLAN 未连接","ov.wlan_on":"WLAN 已连接","ov.mqtt_off":"MQTT 未连接","ov.mqtt_on":"MQTT 已连接","ov.ap_on":"热点开启","ov.ap_off":"热点关闭",
   "ov.uptime_val":"2 分钟","ov.uptime":"运行","ov.cfg_net":"配置网络","ov.edit_screen":"编辑画面",
-  "ov.fw":"固件","ov.part":"分区","ov.sleep":"休眠","ov.sleep_on":"常开",
+  "ov.sn":"SN","ov.fw":"固件","ov.part":"分区","ov.sleep":"休眠","ov.sleep_on":"常开",
   "ov.panel_title":"当前画面","ov.panel_refresh":"刷新","ov.panel_empty":"尚无已保存的画面。推屏后会出现在这里。","ov.panel_meta":"{0} · #{1}",
 
   "net.pick":"选择附近网络","net.refresh":"刷新","net.lock":"锁","net.ssid_ph":"必填",
@@ -1706,7 +1708,7 @@ en:{
   "ov.mqtt_paused":"MQTT needs home Wi‑Fi","ov.mqtt_heap":"MQTT deferred (heap)","ov.mqtt_web_first":"SoftAP web first — MQTT resumes soon","ov.mqtt_connecting":"MQTT connecting","ov.bat_na":"Battery N/A",
   "ov.wlan_off":"WLAN disconnected","ov.wlan_on":"WLAN connected","ov.mqtt_off":"MQTT disconnected","ov.mqtt_on":"MQTT connected","ov.ap_on":"Hotspot on","ov.ap_off":"Hotspot off",
   "ov.uptime_val":"2 min","ov.uptime":"Uptime","ov.cfg_net":"Configure network","ov.edit_screen":"Edit screen",
-  "ov.fw":"Firmware","ov.part":"Partition","ov.sleep":"Sleep","ov.sleep_on":"Always on",
+  "ov.sn":"SN","ov.fw":"Firmware","ov.part":"Partition","ov.sleep":"Sleep","ov.sleep_on":"Always on",
   "ov.panel_title":"Current panel","ov.panel_refresh":"Refresh","ov.panel_empty":"No saved panel frame yet. It appears here after a push.","ov.panel_meta":"{0} · #{1}",
 
   "net.pick":"Nearby networks","net.refresh":"Refresh","net.lock":"Lock","net.ssid_ph":"Required",
@@ -4273,10 +4275,13 @@ async function loadInfo(){
         const st=sp.querySelector('strong'); if(st) st.textContent=i.fwVersion;
       }
     });
+    const snEl=$('ovSnVal'); if(snEl) snEl.textContent=(i.sn&&i.sn.length)?i.sn:'—';
+    const sysSn=$('sysSnVal'); if(sysSn) sysSn.textContent=(i.sn&&i.sn.length)?i.sn:'—';
     document.querySelectorAll('.sys-block .meta-val').forEach((el,idx)=>{
+      if(el.id==='sysSnVal') return;
       if(idx===0 && i.devMac) el.textContent=i.devMac;
-      if(idx===1 && i.fwVersion) el.textContent=i.fwVersion;
-      if(idx===2 && i.otaPartition) el.textContent=i.otaPartition;
+      if(idx===2 && i.fwVersion) el.textContent=i.fwVersion;
+      if(idx===3 && i.otaPartition) el.textContent=i.otaPartition;
     });
     /* Never overwrite a name the user is typing: the poll runs every 3 s on
      * SoftAP and used to revert the field mid-edit. */

@@ -30,12 +30,13 @@ or before the first production flash.
 
 ## What is not protected (current design)
 
-- **The HTTP API has no authentication.** The same 32 routes are served on the
+- **The HTTP API has no authentication.** The same routes are served on the
   SoftAP (`192.168.4.1`) and on the LAN (the STA IP). Anyone who can reach the
   device can change Wi-Fi and MQTT settings (including pointing MQTT at
   another broker), flash arbitrary firmware (`uploadFirmware`,
-  `setDevUpgrade`), factory reset, reboot, force deep sleep, push images, and
-  read the event log and device info.
+  `setDevUpgrade`), write factory SN once via `setFactoryInfo` (overwrite
+  only while SoftAP is up), factory reset, reboot, force deep sleep, push
+  images, and read the event log and device info.
 - **The SoftAP password is the fixed `12345678`** on every unit.
 - **Firmware images are not signed** (no Secure Boot) and **flash / NVS are
   not encrypted**: credentials at rest are readable with physical access, and
@@ -51,9 +52,9 @@ or before the first production flash.
 
 1. **API authentication.** Minimum: a per-device token (on the label or shown
    on the SoftAP page) required for the destructive routes — `uploadFirmware`,
-   `setDevUpgrade`, `setDevFactory`, `setDevReset`, `setWifiParam`,
-   `setMqttParam`, `setPowerParam`, `sleepNow`, `openSoftAp`, `openBleProv`,
-   and CT-Prov `config.set`.
+   `setDevUpgrade`, `setFactoryInfo`, `setDevFactory`, `setDevReset`,
+   `setWifiParam`, `setMqttParam`, `setPowerParam`, `sleepNow`, `openSoftAp`,
+   `openBleProv`, and CT-Prov `config.set`.
 2. **A per-unit SoftAP password** (derived from the device id, shown on the
    setup screen) instead of `12345678`.
 3. **Secure Boot V2 with signed app images, flash encryption and NVS
