@@ -2631,10 +2631,10 @@ function prepEinkSample(r,g,b){
   };
   return [lift(r), lift(g), lift(b)];
 }
-/* Grey handling, same as main/img_dither.c. Below E6_GREY_SPREAD → always
- * black/white. Up to E6_GREY_SOFT, still grey unless a chromatic ink is
- * within E6_GREY_SOFT_NEAR (warm plastic shade must not become orange). */
-const E6_GREY_SPREAD=32, E6_GREY_SOFT=64, E6_GREY_SOFT_NEAR=5000, E6_WHITE_FROM=205;
+/* Grey handling, same as main/img_dither.c. Below E6_GREY_SPREAD →
+ * black/white only (hard lock). Soft zone past that was dropped: cream fur
+ * and muted foliage became grey blotches. */
+const E6_GREY_SPREAD=32, E6_WHITE_FROM=205;
 const E6_BLACK_RGB=E6_INK[0].rgb, E6_WHITE_RGB=E6_INK[1].rgb, E6_PAPER_RGB=[255,255,255];
 /**
  * Serpentine Floyd–Steinberg with soft error limit.
@@ -2662,13 +2662,7 @@ function ditherE6Buffer(buf, w, h, onPixel){
       const [sr,sg,sb]=prepEinkSample(src[p],src[p+1],src[p+2]);
       let ink, er, eg, eb;
       const sHi=Math.max(sr,sg,sb), sLo=Math.min(sr,sg,sb), spGrey=sHi-sLo;
-      let nearChr=1e15;
-      for(let i=2;i<E6_INK.length;i++){
-        const q=prepEinkSample(E6_INK[i].rgb[0],E6_INK[i].rgb[1],E6_INK[i].rgb[2]);
-        const d2=(sr-q[0])*(sr-q[0])+(sg-q[1])*(sg-q[1])+(sb-q[2])*(sb-q[2]);
-        if(d2<nearChr) nearChr=d2;
-      }
-      const asGrey=(spGrey<E6_GREY_SPREAD) || (spGrey<E6_GREY_SOFT && nearChr>E6_GREY_SOFT_NEAR);
+      const asGrey=spGrey<E6_GREY_SPREAD;
       if(asGrey){
         if((sr+sg+sb)/3>=E6_WHITE_FROM){
           ink=E6_INK[1]; er=eg=eb=0;   /* the paper: nothing to diffuse */

@@ -67,10 +67,6 @@ E6_INK = (
 BLACK_RGB, WHITE_RGB = E6_INK[0][1], E6_INK[1][1]
 NEUTRAL_WHITE = (255.0, 255.0, 255.0)  # a grey dot's error is booked against this
 NEUTRAL_SPREAD = 8                      # channels closer than this make a grey
-# SoftAP / firmware: hard grey below 32; soft zone to 64 needs a near chromatic ink.
-NEUTRAL_SOFT = 64
-NEUTRAL_SOFT_NEAR = 5000
-_CHR_INK = tuple(rgb for code, rgb in E6_INK if code not in (0x0, 0x1))
 SOFT_CAP = 210.0
 
 
@@ -185,8 +181,7 @@ def _soft(e):
 
 
 def dither_e6(rgb, w, h, grey_neutral=True, neutral_spread=NEUTRAL_SPREAD, white_from=None,
-              black_to=None, pattern="fs", neutral_soft=NEUTRAL_SOFT,
-              neutral_soft_near=NEUTRAL_SOFT_NEAR):
+              black_to=None, pattern="fs"):
     """One 4-bit ink code per pixel for `rgb` (r,g,b per pixel, row by row).
 
     grey_neutral=True — the firmware's rule: a pixel whose channels differ by
@@ -217,13 +212,7 @@ def dither_e6(rgb, w, h, grey_neutral=True, neutral_spread=NEUTRAL_SPREAD, white
             sr, sg, sb = _LIFT[rgb[q]], _LIFT[rgb[q + 1]], _LIFT[rgb[q + 2]]
             s_hi = max(sr, sg, sb)
             s_lo = min(sr, sg, sb)
-            sp = s_hi - s_lo
-            near_chr = 1 << 30
-            for ir, ig, ib in _CHR_INK:
-                d2 = (sr - _LIFT[ir]) ** 2 + (sg - _LIFT[ig]) ** 2 + (sb - _LIFT[ib]) ** 2
-                if d2 < near_chr:
-                    near_chr = d2
-            as_grey = sp < neutral_spread or (sp < neutral_soft and near_chr > neutral_soft_near)
+            as_grey = (s_hi - s_lo) < neutral_spread
             if as_grey:
                 # Grey is decided on the picture, not on the corrected value.
                 v = (sr + sg + sb) / 3.0

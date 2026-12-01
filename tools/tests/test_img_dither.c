@@ -222,25 +222,6 @@ static void test_grey_stays_grey(void)
     const long mid_black = count_ink(frame, BLACK);
     expect(mid_black + count_ink(frame, WHITE) == 1600L * 1200, "mid grey: only black and white");
     expect(mid_black > 100000, "mid grey: still dotted, it is below the paper floor");
-    /* Warm plastic shade (~33 after the lift): past hard lock 32 it used to
-     * pick green/red and read as orange. Soft zone keeps it grey. */
-    for (size_t i = 0; i < (size_t)w * h; i++) {
-        rgb[i * 3] = 110;
-        rgb[i * 3 + 1] = 100;
-        rgb[i * 3 + 2] = 90;
-    }
-    expect(img_dither_native(rgb, w, h, 1600, 1200, frame, malloc, NULL) == 0, "warm shade: rc");
-    expect(count_ink(frame, BLACK) + count_ink(frame, WHITE) == 1600L * 1200,
-           "warm shade: black and white only, not orange");
-    /* Dirty beige midtone in the soft zone, far from every chromatic ink. */
-    for (size_t i = 0; i < (size_t)w * h; i++) {
-        rgb[i * 3] = 105;
-        rgb[i * 3 + 1] = 86;
-        rgb[i * 3 + 2] = 64;
-    }
-    expect(img_dither_native(rgb, w, h, 1600, 1200, frame, malloc, NULL) == 0, "beige mid: rc");
-    expect(count_ink(frame, BLACK) + count_ink(frame, WHITE) == 1600L * 1200,
-           "beige mid: soft grey, not an orange blotch");
     free(rgb);
     free(frame);
 }
