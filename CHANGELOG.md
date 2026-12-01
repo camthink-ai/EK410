@@ -10,25 +10,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versioning follo
 
 ## [Unreleased]
 
+
+## [1.3.12] — 2026-12-01
+
 ### Fixed
 
 - **Hibernate could stay awake after the return-to-sleep timer fired, a downlink arrived, or the first online "hibernate" entry aborted.** The one-shot left `s_armed` set; pending was cleared when the entry task was only spawned; `sleep_kick()` cancelled hibernate instead of restarting the window; an online hibernate/sleep command did not latch a retry. A mode change to CYCLE or always during the panel wait now supersedes an in-flight entry (power-off still proceeds).
 - **Soft grey lock turned cream fur and muted foliage into grey blotches.** The 32–64 soft zone (meant for warm plastic shade) is removed. Grey is hard lock only: channels less than 32 apart → black/white. Plastic white shade may read orange again.
 - **SoftAP console dither is back to 1.3.11 (no grey rule).** The page push path no longer applies spread-32 / paper-white 205; cream fur and light backgrounds dither with all six inks again. Device URL decode still uses `img_dither.c` grey lock.
 - **Display content preview stretched in some browsers (esp. portrait).** The stage frame kept a fixed panel aspect and sizes from the limiting side of the bezel; canvas uses `object-fit: contain`. Overview panel preview follows the same rule.
-
-### 中文
-
-- **休眠模式会一直醒着：返回睡眠的计时响过、来一条下行、或第一次在线切到休眠却没睡成。** 一次性定时器响过仍把 `s_armed` 留成真；推迟标志在入口任务刚创建时就被清掉；下行 `sleep_kick()` 直接取消休眠窗口；在线的休眠/立即睡没有留下重试标志。面板等待期间改成周期或常开，会取消这次尚未断电的进入（按键关机仍然继续）。
-- **软灰锁把奶油色毛和虚化树叶打成灰斑。** 撤掉 32–64 软区（原先为了压塑料白阴影发橙）。灰只走硬锁：通道差小于 32 才黑白。塑料白阴影可能再次发橙。
-- **SoftAP 控制台抖动回到 1.3.11（无灰规则）。** 网页推图不再用灰锁 32 / 纸白 205；奶油毛和浅背景重新走六色。设备 URL 解码仍用 `img_dither.c` 的灰锁。
-- **显示页内容预览在部分浏览器会变形（竖屏尤甚）。** 预览框锁定面板比例，按外框限制边缩放；画布 `object-fit: contain`。概览当前屏预览同样处理。
-
-
-## [1.3.12] — 2026-11-30
-
-### Fixed
-
 - **The console took minutes, or never arrived, a few minutes into a boot**
   (found on hardware on 1.3.11, 2026-11-30: after a MAIN+PAGE power-off and a
   MAIN wake the page would load but a picture push never came through, while
@@ -132,6 +122,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versioning follo
 
 ### 中文
 
+- **休眠模式会一直醒着：返回睡眠的计时响过、来一条下行、或第一次在线切到休眠却没睡成。** 一次性定时器响过仍把 `s_armed` 留成真；推迟标志在入口任务刚创建时就被清掉；下行 `sleep_kick()` 直接取消休眠窗口；在线的休眠/立即睡没有留下重试标志。面板等待期间改成周期或常开，会取消这次尚未断电的进入（按键关机仍然继续）。
+- **软灰锁把奶油色毛和虚化树叶打成灰斑。** 撤掉 32–64 软区（原先为了压塑料白阴影发橙）。灰只走硬锁：通道差小于 32 才黑白。塑料白阴影可能再次发橙。
+- **SoftAP 控制台抖动回到 1.3.11（无灰规则）。** 网页推图不再用灰锁 32 / 纸白 205；奶油毛和浅背景重新走六色。设备 URL 解码仍用 `img_dither.c` 的灰锁。
+- **显示页内容预览在部分浏览器会变形（竖屏尤甚）。** 预览框锁定面板比例，按外框限制边缩放；画布 `object-fit: contain`。概览当前屏预览同样处理。
 - **开机几分钟后，网页控制台要等几分钟、或者根本打不开/传不进**（1.3.11 真机发现，2026-11-30：MAIN+PAGE 关机、MAIN 唤醒后页面能打开但推图片到不了设备，而推 Markdown 很快）。是两件事叠在一起，这里只修了第一件。
   1. *省电模式让每个网络往返都等一个 beacon。* `WIFI_PS_MIN_MODEM` 下设备只在每个 beacon 前后收听，台架这个蜂窝（AP `Camthink_hi`，2.4 GHz 信道 8，beacon 间隔 102.4 ms，DTIM 1）上量到的正是这样：ping 台架机 8 次全在 105–120 ms（标准差 4.7 ms）——就是 beacon 间隔；而重连后的头一两分钟、以及同一 AP 旁 1.3.10 的那台，同时刻 ping 最小 5–57 ms。75 KB 的控制台首页要 3–78 秒（串口 `error in send : 11`，发送缓冲满 30 秒）；浏览器上传 960000 字节的 `uploadFrame` 卡到浏览器自己放弃（`recv : 11`，随后 `recv : 104`）。Markdown 推送只是几 KB 的 `renderCanvas`，所以看起来像「只有传图不行」。同一台设备，借一次取图把省电关掉 100 秒：7 次采样 ping 最小 3.7–10.9 ms、平均 6.7–14.5 ms，首页 0.26–0.69 秒；省电开回去：好 70 秒，然后最小 26–37 ms 并继续上升。过程中排除掉的：broker（在线时一样）、电脑到 AP 这一段、深睡唤醒后的射频校准（第二次关机唤醒、不带校准存储一样慢，那项改动已撤回）、1.3.10 与 1.3.11 省电设置的差异（没有差异，同样两处 `esp_wifi_set_ps`）、信号弱（每次关联 RSSI −40…−52 dBm，信噪比 43–52 dB）。
   2. *台架机有一段时间段什么都收不到——未修复，也不是固件设置能解决的。* 省电关着、每 10 秒给它一个小请求时（串口 `Set ps type: 0`），前 80 秒正常（ping 最小 6–13 ms，请求 0.08 秒），随后不再应答；60 秒后驱动报 `bcn_timeout`（25 秒收不到 beacon）并重连（`sta disconnected reason=200`），重连后又好一阵。整个下午都是这样：每次（重）连后好 1–2 分钟，然后「聋」一分钟左右，开不开省电都一样。这种时段里控制台的第一个请求根本到不了设备（等了 122 秒超时）——所以下面的修复让控制台**在设备能收到的时候**变快，但不能让这台设备变得能收到。同一 AP 旁 1.3.10 的那台全程正常。台架上还要查：天线、摆放位置、一米以内的 9 个 NE301 热点、AP 对这台设备的处理。
