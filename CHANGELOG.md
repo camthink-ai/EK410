@@ -14,11 +14,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versioning follo
 
 - **Hibernate could stay awake after the return-to-sleep timer fired, a downlink arrived, or the first online "hibernate" entry aborted.** The one-shot left `s_armed` set; pending was cleared when the entry task was only spawned; `sleep_kick()` cancelled hibernate instead of restarting the window; an online hibernate/sleep command did not latch a retry. A mode change to CYCLE or always during the panel wait now supersedes an in-flight entry (power-off still proceeds).
 - **Soft grey lock turned cream fur and muted foliage into grey blotches.** The 32–64 soft zone (meant for warm plastic shade) is removed. Grey is hard lock only: channels less than 32 apart → black/white. Plastic white shade may read orange again.
+- **SoftAP console dither is back to 1.3.11 (no grey rule).** The page push path no longer applies spread-32 / paper-white 205; cream fur and light backgrounds dither with all six inks again. Device URL decode still uses `img_dither.c` grey lock.
+- **Display content preview stretched in some browsers (esp. portrait).** The stage frame kept a fixed panel aspect and sizes from the limiting side of the bezel; canvas uses `object-fit: contain`. Overview panel preview follows the same rule.
 
 ### 中文
 
 - **休眠模式会一直醒着：返回睡眠的计时响过、来一条下行、或第一次在线切到休眠却没睡成。** 一次性定时器响过仍把 `s_armed` 留成真；推迟标志在入口任务刚创建时就被清掉；下行 `sleep_kick()` 直接取消休眠窗口；在线的休眠/立即睡没有留下重试标志。面板等待期间改成周期或常开，会取消这次尚未断电的进入（按键关机仍然继续）。
 - **软灰锁把奶油色毛和虚化树叶打成灰斑。** 撤掉 32–64 软区（原先为了压塑料白阴影发橙）。灰只走硬锁：通道差小于 32 才黑白。塑料白阴影可能再次发橙。
+- **SoftAP 控制台抖动回到 1.3.11（无灰规则）。** 网页推图不再用灰锁 32 / 纸白 205；奶油毛和浅背景重新走六色。设备 URL 解码仍用 `img_dither.c` 的灰锁。
+- **显示页内容预览在部分浏览器会变形（竖屏尤甚）。** 预览框锁定面板比例，按外框限制边缩放；画布 `object-fit: contain`。概览当前屏预览同样处理。
 
 
 ## [1.3.12] — 2026-11-30

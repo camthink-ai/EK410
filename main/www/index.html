@@ -181,14 +181,26 @@ body.desktop .ov-panel{border-radius:24px; padding:16px 18px 18px}
   aspect-ratio:1600 / 1200;
   border-radius:14px; background:#e6e8ed; overflow:hidden;
   display:flex; align-items:center; justify-content:center;
+  container-type:size;
 }
 body.orient-portrait .ov-panel-frame{aspect-ratio:1200 / 1600}
 body.desktop .ov-panel-frame{
-  flex:1; aspect-ratio:auto; min-height:0; height:100%;
+  /* Keep panel ratio; grow inside the card without stretching. */
+  flex:1; min-height:0; max-height:100%;
+  width:100%;
+  height:auto;
+  aspect-ratio:1600 / 1200;
+}
+body.desktop.orient-portrait .ov-panel-frame{
+  aspect-ratio:1200 / 1600;
+}
+@supports (width:1cqh){
+  body.desktop .ov-panel-frame{width:min(100%, calc(100cqh * 1600 / 1200))}
+  body.desktop.orient-portrait .ov-panel-frame{width:min(100%, calc(100cqh * 1200 / 1600))}
 }
 .ov-panel-frame canvas{
   display:block; width:100%; height:100%;
-  object-fit:contain; background:#dddfe3;
+  object-fit:contain; object-position:center; background:#dddfe3;
 }
 .ov-panel-empty{
   position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
@@ -536,18 +548,36 @@ body.desktop .stage{border-radius:0; padding:20px 24px 24px; min-height:0; backg
 .bezel{
   flex:1; display:flex; align-items:center; justify-content:center; min-height:0;
   position:relative;
+  container-type:size;
 }
 .epd-frame{
-  position:relative; width:100%; max-width:min(100%, 880px); aspect-ratio:4/3;
+  /* Lock panel aspect (4:3 land / 3:4 port). Size from the limiting side of
+   * .bezel so desktop/phone and portrait never stretch the bitmap. */
+  position:relative;
+  aspect-ratio:4/3;
+  width:min(100%, 880px);
+  height:auto;
+  max-width:100%;
+  max-height:100%;
   border-radius:8px; background:#f6f4ef; overflow:hidden;
   box-shadow:0 1px 0 rgba(9,14,23,.06), 0 18px 40px rgba(9,14,23,.08);
 }
-body.orient-portrait .epd-frame{aspect-ratio:3/4; max-width:min(100%, 520px)}
-body.desktop .epd-frame{max-height:100%; width:auto; height:100%; max-width:100%}
-body.desktop.orient-portrait .epd-frame{max-width:min(100%, 420px)}
+@supports (width:1cqh){
+  .epd-frame{width:min(100%, 880px, calc(100cqh * 4 / 3))}
+  body.orient-portrait .epd-frame{width:min(100%, 520px, calc(100cqh * 3 / 4))}
+  body.desktop.orient-portrait .epd-frame{width:min(100%, 420px, calc(100cqh * 3 / 4))}
+}
+body.orient-portrait .epd-frame{
+  aspect-ratio:3/4;
+  width:min(100%, 520px);
+}
+body.desktop.orient-portrait .epd-frame{width:min(100%, 420px)}
 body.desktop #page-display:not([hidden]){display:flex; flex-direction:column; flex:1; min-height:0; height:100%}
 .epd-frame canvas, .epd-frame .frame-fill{
   display:block; width:100%; height:100%;
+}
+.epd-frame canvas{
+  object-fit:contain; object-position:center; background:#f6f4ef;
 }
 .epd-frame .frame-fill{
   display:flex; align-items:center; justify-content:center;
@@ -2631,18 +2661,12 @@ function prepEinkSample(r,g,b){
   };
   return [lift(r), lift(g), lift(b)];
 }
-/* Grey handling, same as main/img_dither.c. Below E6_GREY_SPREAD →
- * black/white only (hard lock). Soft zone past that was dropped: cream fur
- * and muted foliage became grey blotches. */
-const E6_GREY_SPREAD=32, E6_WHITE_FROM=205;
-const E6_BLACK_RGB=E6_INK[0].rgb, E6_WHITE_RGB=E6_INK[1].rgb, E6_PAPER_RGB=[255,255,255];
 /**
- * Serpentine Floyd–Steinberg with soft error limit.
- * Soft cap keeps grain under control without killing gradients (hard 100 did).
- * Grey is decided on the picture, not on the error-corrected value: the white
- * ink's own tint parts the channels, and a grey area judged on the corrected
- * value drifted into the colour table within three rows. A grey's error is
- * booked against a neutral white, so the channels stay together.
+ * SoftAP / console dither — same as 1.3.11: lift, nearest of six inks,
+ * serpentine Floyd–Steinberg. No grey lock and no paper-white floor: those
+ * rules (spread 32 / white-from 205) turned cream fur and light backgrounds
+ * into grey blotches and flat white. URL decode on the device still uses the
+ * firmware grey path in img_dither.c.
  */
 function ditherE6Buffer(buf, w, h, onPixel){
   const softCap=210;
@@ -2651,44 +2675,23 @@ function ditherE6Buffer(buf, w, h, onPixel){
     if(e<-softCap) return -softCap;
     return e;
   };
-  const n=w*h*3;
-  const src=buf.slice(0,n);            /* the picture as it came in */
-  const err=new Float32Array(n);       /* what the neighbours have sent */
   for(let y=0;y<h;y++){
     const ltr=(y%2)===0;
     for(let xi=0;xi<w;xi++){
       const x=ltr?xi:(w-1-xi);
       const p=(y*w+x)*3;
-      const [sr,sg,sb]=prepEinkSample(src[p],src[p+1],src[p+2]);
-      let ink, er, eg, eb;
-      const sHi=Math.max(sr,sg,sb), sLo=Math.min(sr,sg,sb), spGrey=sHi-sLo;
-      const asGrey=spGrey<E6_GREY_SPREAD;
-      if(asGrey){
-        if((sr+sg+sb)/3>=E6_WHITE_FROM){
-          ink=E6_INK[1]; er=eg=eb=0;   /* the paper: nothing to diffuse */
-        }else{
-          const r=clamp8(sr+err[p]), g=clamp8(sg+err[p+1]), b=clamp8(sb+err[p+2]);
-          if(redmeanDist2(r,g,b,...E6_WHITE_RGB)<redmeanDist2(r,g,b,...E6_BLACK_RGB)){
-            ink=E6_INK[1];
-            er=soft(r-E6_PAPER_RGB[0]); eg=soft(g-E6_PAPER_RGB[1]); eb=soft(b-E6_PAPER_RGB[2]);
-          }else{
-            ink=E6_INK[0];
-            er=soft(r-E6_BLACK_RGB[0]); eg=soft(g-E6_BLACK_RGB[1]); eb=soft(b-E6_BLACK_RGB[2]);
-          }
-        }
-      }else{
-        const r=clamp8(sr+err[p]), g=clamp8(sg+err[p+1]), b=clamp8(sb+err[p+2]);
-        ink=nearestE6Ink(r,g,b);
-        const [br,bg,bb]=ink.rgb;
-        er=soft(r-br); eg=soft(g-bg); eb=soft(b-bb);
-      }
+      let r=buf[p], g=buf[p+1], b=buf[p+2];
+      [r,g,b]=prepEinkSample(r,g,b);
+      const ink=nearestE6Ink(r,g,b);
+      const [br,bg,bb]=ink.rgb;
       onPixel(x,y,ink);
+      let er=soft(r-br), eg=soft(g-bg), eb=soft(b-bb);
       const diffuse=(xx,yy,w16)=>{
         if(xx<0||yy<0||xx>=w||yy>=h) return;
         const q=(yy*w+xx)*3;
-        err[q]+=er*w16/16;
-        err[q+1]+=eg*w16/16;
-        err[q+2]+=eb*w16/16;
+        buf[q]=clamp8(buf[q]+er*w16/16);
+        buf[q+1]=clamp8(buf[q+1]+eg*w16/16);
+        buf[q+2]=clamp8(buf[q+2]+eb*w16/16);
       };
       if(ltr){
         diffuse(x+1,y,7); diffuse(x-1,y+1,3); diffuse(x,y+1,5); diffuse(x+1,y+1,1);

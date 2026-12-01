@@ -37,6 +37,7 @@ Usage: python3 frame_convert.py input.png -o frame.bin [--dither [panel|console]
 Then serve it:  python3 -m http.server 8000  (in the same directory)
 """
 import argparse
+import array
 from PIL import Image, ImageOps
 
 PANEL_W, PANEL_H = 1600, 1200  # logical landscape
@@ -197,8 +198,14 @@ def dither_e6(rgb, w, h, grey_neutral=True, neutral_spread=NEUTRAL_SPREAD, white
       black_to        the same at the dark end.
       pattern         "fs": Floyd-Steinberg dots. "bayer": regular 8x8 dots,
                       no error carried — a halftone screen instead of grain."""
-    buf = [float(v) for v in rgb]      # what each pixel reads before it is quantised
-    err = [0.0] * (w * h * 3) if grey_neutral else None   # the firmware adds the error after the lift
+    # SoftAP ditherE6Buffer keeps the working buffer in Float32Array; use the
+    # same width so grey_neutral=False stays pixel-identical to the page.
+    if grey_neutral:
+        buf = [float(v) for v in rgb]
+        err = [0.0] * (w * h * 3)
+    else:
+        buf = array.array("f", (float(v) for v in rgb))
+        err = None
     codes = bytearray(w * h)
     lift = _lift
     clamp = _clamp8

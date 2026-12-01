@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """The console page's dither (main/www/index.html: ditherE6Buffer) and
-tools/frame_convert.py (dither_e6 with its grey rule: spread 32, white from
-205) are one algorithm written twice — JavaScript for the browser, Python for
-servers and the command line. A dashboard pushed from the console, one a
-server converted with the tool and one the firmware dithered must not part
-ways in how they treat grey, so this runs the page's own functions in node on
-fixed inputs and requires the same ink as the Python on every pixel.
+tools/frame_convert.py (dither_e6 with grey_neutral=False — SoftAP / 1.3.11
+style, no grey lock) are one algorithm written twice. Runs the page's own
+functions in node on fixed inputs and requires the same ink as the Python
+on every pixel.
 
 Run by tools/run_host_tests.py. Needs node (skipped otherwise).
 """
@@ -41,7 +39,6 @@ function between(start, end) {
   return html.slice(i, j + end.length);
 }
 eval(between("const E6_INK=[", "];") + "\n"
-  + between("const E6_GREY_SPREAD=", "E6_PAPER_RGB=[255,255,255];") + "\n"
   + ["clamp8", "redmeanDist2", "nearestE6Ink", "prepEinkSample", "ditherE6Buffer"].map(fn).join("\n"));
 const cases = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 const out = {};
@@ -110,8 +107,7 @@ def main():
         with open(outbox, encoding="utf-8") as f:
             js = json.load(f)
         for name, c in cs.items():
-            mine = list(fc.dither_e6(bytes(c["rgb"]), c["w"], c["h"], grey_neutral=True,
-                                     neutral_spread=32, white_from=205))
+            mine = list(fc.dither_e6(bytes(c["rgb"]), c["w"], c["h"], grey_neutral=False))
             theirs = js[name]
             same = sum(1 for a, b in zip(mine, theirs) if a == b)
             if same != len(theirs):
