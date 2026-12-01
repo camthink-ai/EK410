@@ -47,10 +47,15 @@ void sleep_on_prov_closed(void);
 /* Remember mode=hibernate saved while it could not run (SoftAP up / no STA);
  * the next sleep_on_sta_online() / sleep_on_prov_closed() enters it. */
 void sleep_set_hibernate_pending(bool on);
+/* Drop a deferred hibernate and a button-wake return. Call when leaving
+ * HIBERNATE for CYCLE or always — not when an entry attempt fails. */
+void sleep_clear_hibernate_return(void);
 /* Bind follow-up error ack only while an entry is in flight (s_entering). */
 void sleep_set_ack_cmd(const char *cmd);
 void sleep_cancel(void);
-/* Refresh the CYCLE wake window (MQTT downlink / user activity). */
+/* Refresh the wake window (MQTT downlink / user activity).
+ * CYCLE restarts its window. HIBERNATE does too while a return-to-sleep
+ * is still owed (button wake or deferred hibernate). SoftAP/BLE only cancel. */
 void sleep_kick(void);
 /* Enter deep sleep now. SoftAP refused; BLE closed first. Wakes: MAIN/PAGE/timer.
  * Returns false if SoftAP is up, already entering, or task spawn failed. */

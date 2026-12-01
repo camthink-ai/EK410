@@ -1352,7 +1352,7 @@ static esp_err_t set_power_param_handle(httpd_req_t *req)
             sleep_arm_from_config();
         }
     } else if (p.mode == POWER_MODE_CYCLE) {
-        sleep_set_hibernate_pending(false);
+        sleep_clear_hibernate_return();
         if (wifi_softap_is_up()) {
             ESP_LOGW(TAG, "SoftAP up — sleep schedule deferred until AP closes");
             sleep_cancel();
@@ -1373,15 +1373,19 @@ static esp_err_t set_power_param_handle(httpd_req_t *req)
             /* sleep_on_prov_closed() enters it when the hotspot closes. */
             sleep_set_hibernate_pending(true);
         } else {
+            /* Latch before spawn. sleep_now() true is only "task exists";
+             * a panel/OTA abort must still find this flag and retry. */
+            sleep_set_hibernate_pending(true);
             sleepSoon = true;
         }
     } else {
-        sleep_set_hibernate_pending(false);
+        sleep_clear_hibernate_return();
         sleep_cancel();
     }
     if (sleepSoon) {
         /* sleep_go tears the radio down after this returns — respond while up. */
         if (!sleep_now()) {
+            sleep_arm_from_config();
             return send_err(req, "sleep failed");
         }
         return send_json(req, "{\"code\":0,\"msg\":\"hibernating\"}");
@@ -1406,8 +1410,17 @@ static esp_err_t sleep_now_handle(httpd_req_t *req)
     if (wifi_softap_is_up()) {
         return send_err(req, "softap busy — close hotspot first");
     }
+    /* Hibernate must keep the retry latch. CYCLE/always stay one-shot. */
+    {
+        powerAttr_t cur;
+        cfg_get_power_attr(&cur);
+        if (cur.mode == POWER_MODE_HIBERNATE) {
+            sleep_set_hibernate_pending(true);
+        }
+    }
     /* sleep_go tears the radio down after this returns — respond while up. */
     if (!sleep_now()) {
+        sleep_arm_from_config();
         return send_err(req, "sleep failed");
     }
     return send_json(req, "{\"code\":0,\"msg\":\"sleeping\"}");

@@ -610,11 +610,19 @@ static void handle_command(const char *raw, int len)
     } else if (!strcasecmp(cmd, "sleep_now") || !strcasecmp(cmd, "sleep")) {
         if (wifi_softap_is_up()) {
             mqtt_publish_cmd_ack(cmd, "error", "softap_busy");
-        } else if (!sleep_now_ack(cmd)) {
-            mqtt_publish_cmd_ack(cmd, "error", "sleep_failed");
         } else {
-            /* Ack bound before sleep_go spawn; publish ok while MQTT still up. */
-            mqtt_publish_cmd_ack(cmd, "ok", "sleeping");
+            powerAttr_t cur;
+            cfg_get_power_attr(&cur);
+            if (cur.mode == POWER_MODE_HIBERNATE) {
+                sleep_set_hibernate_pending(true);
+            }
+            if (!sleep_now_ack(cmd)) {
+                sleep_arm_from_config();
+                mqtt_publish_cmd_ack(cmd, "error", "sleep_failed");
+            } else {
+                /* Ack bound before sleep_go spawn; publish ok while MQTT still up. */
+                mqtt_publish_cmd_ack(cmd, "ok", "sleeping");
+            }
         }
     } else if (!strcasecmp(cmd, "set_power")) {
         powerAttr_t pwr;
@@ -674,7 +682,7 @@ static void handle_command(const char *raw, int len)
             }
             mqtt_publish_cmd_ack(cmd, "ok", power_mode_str(pwr.mode));
         } else if (pwr.mode == POWER_MODE_CYCLE) {
-            sleep_set_hibernate_pending(false);
+            sleep_clear_hibernate_return();
             if (!wifi_softap_is_up() && wifi_sta_is_connected()) {
                 sleep_arm_from_config();
             } else {
@@ -682,14 +690,15 @@ static void handle_command(const char *raw, int len)
             }
             mqtt_publish_cmd_ack(cmd, "ok", power_mode_str(pwr.mode));
         } else if (pwr.mode == POWER_MODE_HIBERNATE) {
-            sleep_cancel();
+            sleep_set_hibernate_pending(true);
             if (!sleep_now_ack(cmd)) {
+                sleep_arm_from_config();
                 mqtt_publish_cmd_ack(cmd, "error", "sleep_failed");
             } else {
                 mqtt_publish_cmd_ack(cmd, "ok", "hibernating");
             }
         } else {
-            sleep_set_hibernate_pending(false);
+            sleep_clear_hibernate_return();
             sleep_cancel();
             mqtt_publish_cmd_ack(cmd, "ok", "always");
         }

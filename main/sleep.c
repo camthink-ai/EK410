@@ -14,6 +14,10 @@
  *   - a button tap re-arms on release (button.c)
  *   - sleep_on_sta_online() re-arms whenever the window is not armed
  *   - sleep_arm_offline_fallback() bounds a boot that never gets an IP
+ * HIBERNATE button-wake (s_hibernateAwake) and a deferred hibernate
+ * (s_hibernatePending) use the same window. The flags stay set until deep
+ * sleep resets RAM or the mode changes: sleep_now() only means the entry
+ * task was spawned, and that task can still abort.
  */
 #include <string.h>
 #include <stdlib.h>
@@ -44,9 +48,17 @@ static bool s_cycleStarted; /* wake+arm once per boot */
 static bool s_entering;
 static sleep_wake_src_t s_wakeSrc;
 static bool s_hibernatePending; /* hibernate saved while deferred (SoftAP / no STA) */
+/* Button-wake from hibernate armed a wakeSec return. Survives SoftAP/BLE
+ * (those cancel the timer and boot already consumed the wake source). */
+static bool s_hibernateAwake;
 static char s_ackCmd[16];       /* MQTT cmd to ack if this entry aborts ("" = timer) */
 static bool s_inSleepNow;       /* BLE close inside sleep_now() must not re-arm SoftAP */
 static bool s_wakeMainOnly;     /* power-off: MAIN GPIO wake only */
+/* Bumped by sleep_cancel / leaving hibernate. sleep_go snapshots it on entry
+ * and aborts if the policy changed during the panel wait. */
+static volatile uint32_t s_sleepGen;
+static uint32_t s_entryGen;
+static portMUX_TYPE s_enterMux = portMUX_INITIALIZER_UNLOCKED;
 
 bool sleep_closing_for_entry(void)
 {
@@ -146,13 +158,33 @@ static void sleep_enable_button_wakeup(void)
 
 static void sleep_entry_clear(void)
 {
+    portENTER_CRITICAL(&s_enterMux);
     s_entering = false;
     s_wakeMainOnly = false;
+    portEXIT_CRITICAL(&s_enterMux);
+}
+
+static bool sleep_entry_superseded(void)
+{
+    uint32_t gen;
+    bool main_only;
+    portENTER_CRITICAL(&s_enterMux);
+    gen = s_sleepGen;
+    main_only = s_wakeMainOnly;
+    portEXIT_CRITICAL(&s_enterMux);
+    /* Power-off is an explicit button action; a mode write must not cancel it. */
+    if (main_only) {
+        return false;
+    }
+    return gen != s_entryGen;
 }
 
 static void sleep_go_task(void *arg)
 {
     (void)arg;
+    portENTER_CRITICAL(&s_enterMux);
+    s_entryGen = s_sleepGen;
+    portEXIT_CRITICAL(&s_enterMux);
     if (prov_window_busy()) {
         ESP_LOGW(TAG, "provisioning window up — abort deep sleep");
         evtlog_event("SLP", "abort — provisioning up");
@@ -217,6 +249,16 @@ static void sleep_go_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
+    if (sleep_entry_superseded()) {
+        ESP_LOGW(TAG, "sleep policy changed during panel wait — defer");
+        evtlog_event("SLP", "defer — policy changed");
+        ack_aborted("policy_changed");
+        app_epd_sleep_abort();
+        sleep_entry_clear();
+        sleep_arm_from_config();
+        vTaskDelete(NULL);
+        return;
+    }
 
     evtlog_event("SLP", "deep sleep mode=%s timed=%d main_only=%d",
                  s_wakeMainOnly ? "power_off" : power_mode_str(p.mode),
@@ -241,6 +283,18 @@ static void sleep_go_task(void *arg)
             }
         }
         vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    /* MQTT teardown can take seconds. A mode change in that window must not
+     * still cut the radio. */
+    if (sleep_entry_superseded()) {
+        ESP_LOGW(TAG, "sleep policy changed before radio off — defer");
+        evtlog_event("SLP", "defer — policy changed");
+        ack_aborted("policy_changed");
+        app_epd_sleep_abort();
+        sleep_entry_clear();
+        sleep_arm_from_config();
+        vTaskDelete(NULL);
+        return;
     }
     esp_wifi_stop();
     wifi_on_external_stop(); /* keep s_wifiStarted in sync with the driver */
@@ -319,16 +373,24 @@ static void sleep_go_task(void *arg)
 static void sleep_timer_cb(void *arg)
 {
     (void)arg;
+    /* The one-shot has elapsed, so the timer is not running. Claim the entry
+     * under the same lock as sleep_enter(), before dropping s_armed. */
+    portENTER_CRITICAL(&s_enterMux);
     if (s_entering) {
-        return;
-    }
-    /* Hibernate button re-sleep / CYCLE window: never cut SoftAP/BLE. */
-    if (prov_window_busy()) {
-        ESP_LOGI(TAG, "sleep timer fired — SoftAP/BLE up, leave cancelled");
         s_armed = false;
+        portEXIT_CRITICAL(&s_enterMux);
         return;
     }
     s_entering = true;
+    s_armed = false;
+    s_wakeMainOnly = false;
+    portEXIT_CRITICAL(&s_enterMux);
+    /* Hibernate button re-sleep / CYCLE window: never cut SoftAP/BLE. */
+    if (prov_window_busy()) {
+        ESP_LOGI(TAG, "sleep timer fired — SoftAP/BLE up, leave cancelled");
+        s_entering = false;
+        return;
+    }
     if (xTaskCreate(sleep_go_task, "sleep_go", 4096, NULL, 5, NULL) != pdPASS) {
         s_entering = false;
         ESP_LOGE(TAG, "sleep_timer: task spawn failed — re-arm cycle");
@@ -357,6 +419,38 @@ void sleep_arm_from_config(void)
         ESP_LOGI(TAG, "sleep cycle armed: %d min, wake window %d s",
                  p.sleepMin, wake_window_sec());
         sleep_schedule();
+    } else if (p.mode == POWER_MODE_HIBERNATE &&
+               (s_hibernateAwake || s_hibernatePending)) {
+        /* Do not go through sleep_arm_hibernate_button_resleep(): that helper
+         * bails while a window is already armed, so a downlink kick would not
+         * extend it, and a stale s_armed would refuse the retry after abort. */
+        if (s_entering || prov_window_busy()) {
+            return;
+        }
+        /* A mode change can land while this task is between the check above
+         * and the schedule. Do not put the flag back after it was cleared. */
+        cfg_get_power_attr(&p);
+        if (p.mode != POWER_MODE_HIBERNATE) {
+            return;
+        }
+        portENTER_CRITICAL(&s_enterMux);
+        if (!s_hibernateAwake && !s_hibernatePending) {
+            portEXIT_CRITICAL(&s_enterMux);
+            return;
+        }
+        s_hibernateAwake = true;
+        portEXIT_CRITICAL(&s_enterMux);
+        ESP_LOGI(TAG, "hibernate return armed: wake window %d s (pending=%d)",
+                 wake_window_sec(), s_hibernatePending ? 1 : 0);
+        sleep_schedule();
+        /* Mode may have changed while the timer was being started. */
+        cfg_get_power_attr(&p);
+        portENTER_CRITICAL(&s_enterMux);
+        const bool still = s_hibernateAwake || s_hibernatePending;
+        portEXIT_CRITICAL(&s_enterMux);
+        if (p.mode != POWER_MODE_HIBERNATE || !still) {
+            sleep_cancel();
+        }
     } else {
         ESP_LOGI(TAG, "no auto sleep (mode=%s)", power_mode_str(p.mode));
         sleep_cancel();
@@ -399,15 +493,20 @@ void sleep_on_sta_online(void)
     /* Hibernate saved while it could not run: going online is the promised
      * "sleep arms after home Wi-Fi is up". */
     if (s_hibernatePending && p.mode == POWER_MODE_HIBERNATE) {
-        s_hibernatePending = false;
         ESP_LOGI(TAG, "deferred hibernate — entering now");
-        (void)sleep_now();
+        /* Keep pending until deep sleep. sleep_now() true only means the
+         * entry task exists; panel/OTA/prov abort must still be able to retry. */
+        if (!sleep_now()) {
+            ESP_LOGW(TAG, "deferred hibernate refused — will retry");
+            sleep_arm_from_config();
+        }
         return;
     }
     if (p.mode != POWER_MODE_HIBERNATE) {
-        s_hibernatePending = false;
+        sleep_clear_hibernate_return();
     } else {
-        /* Button wake from hibernate: schedule return to sleep after wakeSec. */
+        /* Button wake from hibernate: schedule return to sleep after wakeSec.
+         * Also after SoftAP/BLE, which cancelled that timer. */
         sleep_arm_hibernate_button_resleep();
         s_cycleStarted = true;
         ESP_LOGI(TAG, "hibernate — no sleep cycle");
@@ -463,11 +562,13 @@ void sleep_arm_hibernate_button_resleep(void)
         return;
     }
     sleep_wake_src_t w = sleep_get_wake_src();
-    if (w != SLEEP_WAKE_MAIN && w != SLEEP_WAKE_PAGE) {
+    const bool gpio_wake = (w == SLEEP_WAKE_MAIN || w == SLEEP_WAKE_PAGE);
+    if (!gpio_wake && !s_hibernateAwake) {
         return;
     }
-    ESP_LOGI(TAG, "hibernate GPIO wake — re-sleep in %d s (unless SoftAP/BLE)",
+    ESP_LOGI(TAG, "hibernate — re-sleep in %d s (unless SoftAP/BLE)",
              wake_window_sec());
+    s_hibernateAwake = true;
     sleep_schedule();
 }
 
@@ -481,23 +582,40 @@ void sleep_on_prov_closed(void)
     if (s_hibernatePending) {
         powerAttr_t p;
         cfg_get_power_attr(&p);
-        s_hibernatePending = false;
         if (p.mode == POWER_MODE_HIBERNATE) {
             ESP_LOGI(TAG, "provisioning closed — deferred hibernate now");
-            (void)sleep_now();
+            if (!sleep_now()) {
+                ESP_LOGW(TAG, "deferred hibernate refused — pending kept");
+                sleep_arm_from_config();
+            }
             return;
         }
+        s_hibernatePending = false;
     }
     if (wifi_sta_is_connected()) {
         sleep_on_sta_online();
     } else {
         sleep_arm_offline_fallback();
+        /* Fallback only arms CYCLE. A button-wake hibernate still has to
+         * come back after the hotspot closes with no home Wi-Fi. */
+        if (s_hibernateAwake) {
+            sleep_arm_from_config();
+        }
     }
 }
 
 void sleep_set_hibernate_pending(bool on)
 {
     s_hibernatePending = on;
+}
+
+void sleep_clear_hibernate_return(void)
+{
+    portENTER_CRITICAL(&s_enterMux);
+    s_hibernatePending = false;
+    s_hibernateAwake = false;
+    s_sleepGen++;
+    portEXIT_CRITICAL(&s_enterMux);
 }
 
 void sleep_set_ack_cmd(const char *cmd)
@@ -513,19 +631,27 @@ void sleep_cancel(void)
     if (s_sleepTimer) {
         esp_timer_stop(s_sleepTimer);
     }
+    portENTER_CRITICAL(&s_enterMux);
     s_armed = false;
+    s_sleepGen++;
+    portEXIT_CRITICAL(&s_enterMux);
 }
 
 void sleep_kick(void)
 {
-    /* Keep device online while the platform is actively commanding it. */
+    /* Keep device online while the platform is actively commanding it.
+     * CYCLE restarts its window. HIBERNATE does the same when this boot still
+     * owes a return to sleep — cancelling there used to leave the unit awake
+     * until the next GOT_IP. */
     if (wifi_softap_is_up() || wifi_ble_prov_is_up()) {
         sleep_cancel();
         return;
     }
     powerAttr_t p;
     cfg_get_power_attr(&p);
-    if (p.mode == POWER_MODE_CYCLE && p.sleepMin > 0) {
+    if ((p.mode == POWER_MODE_CYCLE && p.sleepMin > 0) ||
+        (p.mode == POWER_MODE_HIBERNATE &&
+         (s_hibernateAwake || s_hibernatePending))) {
         sleep_arm_from_config();
     } else {
         sleep_cancel();
@@ -562,13 +688,16 @@ static bool sleep_enter(bool main_only, const char *ack_cmd)
         s_inSleepNow = false;
     }
     sleep_cancel();
+    portENTER_CRITICAL(&s_enterMux);
     if (s_entering) {
+        portEXIT_CRITICAL(&s_enterMux);
         ESP_LOGW(TAG, "%s ignored — already entering",
                  main_only ? "power_off" : "sleep_now");
         return false;
     }
     s_wakeMainOnly = main_only;
     s_entering = true;
+    portEXIT_CRITICAL(&s_enterMux);
     /* Bind ack before spawn so sleep_go abort can follow up (same prio as mqtt). */
     if (ack_cmd && ack_cmd[0]) {
         strlcpy(s_ackCmd, ack_cmd, sizeof(s_ackCmd));

@@ -12,7 +12,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versioning follo
 
 ### Fixed
 
-- 
+- **Hibernate could stay awake after the return-to-sleep timer fired, a downlink arrived, or the first online "hibernate" entry aborted.** The one-shot left `s_armed` set; pending was cleared when the entry task was only spawned; `sleep_kick()` cancelled hibernate instead of restarting the window; an online hibernate/sleep command did not latch a retry. A mode change to CYCLE or always during the panel wait now supersedes an in-flight entry (power-off still proceeds).
+- **White shade looked orange.** Warm plastic shadows sit ~30–35 channels apart after the lift. Past the hard grey lock of 32 they took green and red. From 32 to 64 a pixel now stays grey unless it sits near a chromatic ink. No sky luminance nudge — vertical stripes on open sky are unchanged.
+
+### 中文
+
+- **休眠模式会一直醒着：返回睡眠的计时响过、来一条下行、或第一次在线切到休眠却没睡成。** 一次性定时器响过仍把 `s_armed` 留成真；推迟标志在入口任务刚创建时就被清掉；下行 `sleep_kick()` 直接取消休眠窗口；在线的休眠/立即睡没有留下重试标志。面板等待期间改成周期或常开，会取消这次尚未断电的进入（按键关机仍然继续）。
+- **白色阴影发橙。** 暖色塑料阴影抬亮后通道差大约 30–35，一过硬灰锁 32 就去取绿墨和红墨。现在 32 到 64 之间除非已经贴近彩墨，否则仍按灰处理。没有天空亮度扰动，开阔天空的竖条纹照旧。
+
 
 ## [1.3.12] — 2026-11-30
 

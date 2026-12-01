@@ -13,11 +13,13 @@
  * error — grey text came out speckled red, yellow and blue. A near-neutral
  * pixel of the picture now only picks black or white, and its error is
  * booked against a neutral white. "Near-neutral" is 32 apart, not 8: a cream
- * or light grey-blue fill is a grey too (NEUTRAL_SPREAD). And a grey at
- * least 205 light is plain paper, with no error for its neighbours
- * (GREY_WHITE_FROM). The nearest-ink metric is the same weighted distance as
- * before, evaluated once into a table instead of six float distances per
- * pixel (50 µs a pixel on the C61).
+ * or light grey-blue fill is a grey too (NEUTRAL_SPREAD). Between that and
+ * NEUTRAL_SOFT, a pixel stays grey unless it sits near a chromatic ink —
+ * warm plastic shade (~33 apart after the lift) used to leave the hard
+ * lock and pick green/red, so white shade read as orange. A grey at least
+ * 205 light is plain paper (GREY_WHITE_FROM). The nearest-ink metric is the
+ * same weighted distance as before, evaluated once into a table instead of
+ * six float distances per pixel (50 µs a pixel on the C61).
  *
  * The scan runs along a logical column, which is a native line: the panel's
  * frame is column-major, so each column is dithered top to bottom (alternating
@@ -54,11 +56,12 @@ static const uint8_t kInkCode[6] = {0x0, 0x1, 0x2, 0x3, 0x5, 0x6};
 static const uint8_t kInkIndex[16] = {0, 1, 2, 3, 1, 4, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 #define INK_WHITE 0x1
 
-/* Channels differing by less than this make a grey: black or white only.
- * 8 called a cream or light grey-blue fill (channels 10–30 apart) a colour,
- * and black and yellow dots over it turned a light dashboard dark and dirty
- * (2026-11-30). 32 is what the console and tools/frame_convert.py use. */
+/* Hard grey lock: channels this far apart or less → black/white only.
+ * Soft zone up to NEUTRAL_SOFT: still grey unless a chromatic ink is near
+ * (stops dirty beige midtones turning into orange blotches). */
 #define NEUTRAL_SPREAD 32
+#define NEUTRAL_SOFT 64
+#define NEUTRAL_SOFT_NEAR 5000
 /* A grey at least this light (after the lift) is the paper: plain white, and
  * no error for its neighbours — "a few black dots" over a shadow or a light
  * fill read as dirt on the panel. */
@@ -99,6 +102,39 @@ static uint8_t nearest_ink(int r, int g, int b, int n_inks, const uint8_t ref[][
         }
     }
     return ink;
+}
+
+/* 1 = black/white only. Soft midtones far from every chromatic ink stay
+ * grey so warm shade on white plastic does not become orange. */
+static int source_is_grey(int sr, int sg, int sb, const uint8_t ink_prep[][3])
+{
+    int hi = sr > sg ? sr : sg;
+    int lo = sr < sg ? sr : sg;
+    int sp, k, best;
+    if (sb > hi) {
+        hi = sb;
+    }
+    if (sb < lo) {
+        lo = sb;
+    }
+    sp = hi - lo;
+    if (sp < NEUTRAL_SPREAD) {
+        return 1;
+    }
+    if (sp >= NEUTRAL_SOFT) {
+        return 0;
+    }
+    best = 1 << 30;
+    for (k = 2; k < 6; k++) { /* Y, R, B, G */
+        const int dr = sr - ink_prep[k][0];
+        const int dg = sg - ink_prep[k][1];
+        const int db = sb - ink_prep[k][2];
+        const int d2 = dr * dr + dg * dg + db * db;
+        if (d2 < best) {
+            best = d2;
+        }
+    }
+    return best > NEUTRAL_SOFT_NEAR;
 }
 
 /* Fixed-point source coordinate of a dither line: first texel (−1 when it
@@ -280,15 +316,8 @@ int img_dither_native_o(const uint8_t *rgb, int w, int h, int orient, int grid_w
                  * grey area drifted into the colour table within three rows
                  * and came out 79 % colour. Its error is booked against a
                  * neutral white, so the channels stay together. */
-                int s_hi = sr > sg ? sr : sg, s_lo = sr < sg ? sr : sg;
-                if (sb > s_hi) {
-                    s_hi = sb;
-                }
-                if (sb < s_lo) {
-                    s_lo = sb;
-                }
                 int er, eg, eb;
-                if (s_hi - s_lo >= NEUTRAL_SPREAD) {
+                if (!source_is_grey(sr, sg, sb, ink_prep)) {
                     const uint8_t *prgb;
                     ink = lut[idx];
                     prgb = ink_prep[kInkIndex[ink]];

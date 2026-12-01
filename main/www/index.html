@@ -314,6 +314,7 @@ body.desktop .side-panel .card-sub{padding:12px 22px 8px}
   letter-spacing:.06em; text-transform:uppercase; color:var(--sub)}
 .row{display:flex; align-items:center; gap:12px; min-height:48px; padding:0 18px;
   border-radius:0; background:transparent; transition:background .15s ease}
+.row[hidden]{display:none !important}
 body.desktop .net-card .row,
 body.desktop .side-panel .row{padding:0; min-height:52px}
 .row label{flex:0 0 auto; min-width:72px; color:var(--sub)}
@@ -946,6 +947,26 @@ body.desktop .mode-cards{
 .mode-card.on{border-color:var(--ink); background:#f8f9fb; box-shadow:inset 0 0 0 1px var(--ink)}
 .mode-card b{display:block; font-size:13px; color:var(--ink); margin-bottom:2px}
 .mode-card span{display:block; font-size:12px; color:var(--sub); line-height:1.4}
+.with-tip{display:flex; align-items:center; gap:6px}
+.lab-tip{display:flex; align-items:center; gap:6px; flex:0 0 auto; min-width:88px}
+.lab-tip label{min-width:0 !important}
+.tip{
+  flex:0 0 auto; box-sizing:border-box;
+  width:18px; height:18px; padding:0; margin:0;
+  border-radius:50%; border:1.4px solid currentColor; background:transparent;
+  color:var(--muted); font:700 11px/1 inherit; cursor:pointer;
+  display:inline-flex; align-items:center; justify-content:center;
+}
+.tip::before{content:"!"; display:block; transform:translateY(-.5px)}
+.tip:hover, .tip.on{color:var(--ink); background:#f3f4f6}
+.tip:focus-visible{outline:2px solid var(--brand); outline-offset:2px}
+.tip-pop{
+  position:fixed; z-index:55; max-width:min(280px, calc(100vw - 24px));
+  padding:10px 12px; border-radius:12px; background:var(--ink); color:#fff;
+  font-size:12px; font-weight:400; line-height:1.45; text-align:left;
+  box-shadow:0 12px 32px rgba(9,14,23,.22); pointer-events:none;
+}
+.tip-pop[hidden]{display:none !important}
 .sys-sub{padding:0 18px 4px; font-size:11px; color:var(--muted); line-height:1.45}
 body.desktop .sys-sub{padding:0 0 8px}
 .sys-sleep-fields[hidden]{display:none !important}
@@ -1453,8 +1474,11 @@ Edge e-paper · 1600×1200
               </div>
             </div>
           </div>
-          <div class="row" style="align-items:flex-start;margin-top:10px">
-            <label style="min-width:88px;padding-top:8px" data-i18n="sys.img_qual">URL 图片</label>
+          <div class="row">
+            <div class="lab-tip">
+              <label data-i18n="sys.img_qual">URL 图片</label>
+              <button type="button" class="tip" data-tip="sys.img_qual_hint" aria-label="说明"></button>
+            </div>
             <div class="grow">
               <div class="sys-lang-wrap">
                 <div class="sys-lang" id="imgQualSeg">
@@ -1462,7 +1486,6 @@ Edge e-paper · 1600×1200
                   <button type="button" data-qual="speed" data-i18n="sys.img_qual_speed">速度优先</button>
                 </div>
               </div>
-              <div class="meta" style="margin-top:6px;line-height:1.4" data-i18n="sys.img_qual_hint">仅影响设备侧 URL 解码（display_url / 唤醒图）。网页本地上传仍为全分辨率。切换后立即保存。</div>
             </div>
           </div>
         </div>
@@ -1476,8 +1499,7 @@ Edge e-paper · 1600×1200
         </div>
 
         <div class="sys-block">
-          <h2 class="card-title" data-i18n="sys.sec_log">事件日志</h2>
-          <div class="meta" style="padding:0 18px 8px;line-height:1.45" data-i18n="sys.log_hint">关键事件（配网 / Wi‑Fi / MQTT / 刷屏 / 休眠），约 48KB 或 7 天自动裁剪。用于现场排查。</div>
+          <h2 class="card-title with-tip"><span data-i18n="sys.sec_log">事件日志</span><button type="button" class="tip" data-tip="sys.log_hint" aria-label="说明"></button></h2>
           <div class="row"><label style="min-width:88px" data-i18n="sys.log_size">大小</label><span class="grow meta-val" id="evtLogMeta">—</span></div>
           <div class="actions" style="padding:4px 18px 12px">
             <button class="btn solid" type="button" id="btnLogDl" data-i18n="sys.log_dl">下载日志</button>
@@ -1510,7 +1532,7 @@ Edge e-paper · 1600×1200
           <div class="sys-sleep-fields" id="sleepFields" hidden>
             <div class="row"><label style="min-width:88px" data-i18n="sys.wake_sec">在线窗（秒）</label><input class="ghost grow" id="pwrWakeSec" type="number" min="30" max="600" value="120"></div>
             <div class="row"><label style="min-width:88px" data-i18n="sys.sleep_min">周期（分）</label><input class="ghost grow" id="pwrSleep" type="number" min="1" value="60"></div>
-            <div class="row"><label style="min-width:88px" data-i18n="sys.wake">唤醒图</label><input class="ghost grow" id="pwrWake" placeholder="http(s)://…/frame.bin" style="text-align:left"></div>
+            <div class="row"><div class="lab-tip"><label data-i18n="sys.wake">唤醒图</label><button type="button" class="tip" data-tip="sys.wake_hint" aria-label="说明"></button></div><input class="ghost grow" id="pwrWake" placeholder="http(s)://…/frame.bin" style="text-align:left"></div>
           </div>
           <div class="actions" style="padding:4px 18px 12px">
             <button class="btn solid" type="button" id="btnPwrSave" data-i18n="sys.pwr_save">保存工作模式</button>
@@ -1519,9 +1541,8 @@ Edge e-paper · 1600×1200
         </div>
 
         <div class="sys-block sys-block--wide">
-          <h2 class="card-title" data-i18n="sys.sec_update">名称与升级</h2>
+          <h2 class="card-title with-tip"><span data-i18n="sys.sec_update">名称与升级</span><button type="button" class="tip" data-tip="sys.ota_hint" aria-label="说明"></button></h2>
           <div class="row"><label style="min-width:88px" data-i18n="sys.name">设备名</label><input class="ghost grow" id="devName" value="EK410" maxlength="32"></div>
-          <p class="hint" data-i18n="sys.ota_hint" style="padding:0 18px 8px;margin:0">推荐上传本地固件包；也可填远程 HTTPS URL。升级后设备会重启，新固件需自检通过，否则自动回滚。</p>
           <div class="row"><label style="min-width:88px" data-i18n="sys.ota_file">固件文件</label>
             <input class="ghost grow" id="otaFile" type="file" accept=".bin,application/octet-stream" style="text-align:left;padding:10px 0">
           </div>
@@ -1566,6 +1587,7 @@ Edge e-paper · 1600×1200
 .dlg p{margin:0;color:var(--sub);font-size:13px;line-height:1.45}
 </style>
 <div class="toast" id="toast"></div>
+<div class="tip-pop" id="tipPop" role="tooltip" hidden></div>
 <div class="mqtt-busy" id="mqttBusy" aria-live="polite" aria-busy="true">
   <div class="mqtt-busy-card">
     <div class="mqtt-busy-spin" aria-hidden="true"></div>
@@ -1635,7 +1657,7 @@ zh:{
   "md.fg":"文字",
   "md.note":"右侧为屏幕布局预览（非富文本）。H1→大字 · 段落→正文 · 列表→多行。",
   "md.sample":"# CamThink EK410\n\n边缘墨水屏 · 1600×1200\n\n- Wi‑Fi / MQTT 配网\n- 六色显示\n",
-  "sys.sec_prefs":"偏好","sys.sec_info":"设备信息","sys.sec_log":"事件日志","sys.sec_update":"名称与升级","sys.sec_danger":"危险操作","sys.source":"源码","sys.lang":"语言","sys.img_qual":"URL 图片","sys.img_qual_quality":"效果优先","sys.img_qual_speed":"速度优先","sys.img_qual_hint":"仅影响设备侧 URL 解码（display_url / 唤醒图）。网页本地上传仍为全分辨率。切换后立即保存。","sys.log_hint":"关键事件（配网 / Wi‑Fi / MQTT / 刷屏 / 休眠），约 48KB 或 7 天自动裁剪。用于现场排查。","sys.log_unavailable":"当前分区表无事件日志（旧机应用 OTA 后常见）。完整烧录后可用。","sys.log_size":"大小","sys.log_dl":"下载日志","sys.log_clear":"清空","toast.log_cleared":"事件日志已清空","toast.log_unavailable":"事件日志不可用","toast.queue_full":"设备忙，请稍后再试","toast.sleep_pending":"设备正在进入休眠","toast.oom":"设备内存不足","toast.img_qual_saved":"图片质量已保存","sys.work_mode":"工作模式","sys.work_hint":"默认常开。定时刷新省电轮播；休眠=关机语义，MAIN 唤醒。","sys.mode_always":"常开","sys.mode_always_desc":"Wi‑Fi / MQTT 保持在线；墨水屏静态保持最后一帧，随时可推送更新。","sys.mode_cycle":"定时刷新","sys.mode_cycle_desc":"醒来后在线一段时间（可设窗口、拉唤醒图 / 收指令），然后深度睡眠 N 分钟。适合看板轮播。","sys.mode_hibernate":"休眠","sys.mode_hibernate_desc":"保存后立刻深睡直至短按 MAIN 唤醒；画面保留。适合电池「关机」。","sys.wake_sec":"在线窗（秒）","sys.sleep_min":"周期（分）","sys.wake":"唤醒图","sys.wake_hint":"可选。每次醒来先拉取并全刷该帧，再进入在线窗口。","sys.pwr_save":"保存工作模式","sys.sleep_now":"立即休眠","sys.sleep_now_tip":"设备将深度睡眠，短按 MAIN 唤醒。当前画面会保留。","sys.device":"设备","sys.name":"设备名","sys.ota":"升级","sys.ota_url":"URL 升级","sys.ota_upload":"上传升级","sys.ota_file":"固件文件","sys.ota_progress":"进度","sys.ota_hint":"推荐上传本地固件包；也可填远程 HTTPS URL。升级后重启，新固件自检通过才保留，否则自动回滚。","toast.ota_uploading":"正在上传固件…","toast.ota_ok_reboot":"上传成功，设备重启中…","toast.ota_need_file":"请先选择 .bin 固件文件","toast.ota_bad_file":"文件过小或不是固件包","sys.reboot":"重启设备","sys.factory":"恢复出厂","toast.mode_always":"已选常开 — 点「保存工作模式」生效","toast.mode_cycle":"已选定时刷新 — 点「保存工作模式」生效","toast.mode_hibernate":"已选休眠 — 保存后将深睡","toast.sys_saved":"系统设置已保存","toast.pwr_saved":"工作模式已保存","toast.sleeping":"正在休眠…","ov.sleep_cycle":"{0} 分钟","ov.sleep_off":"休眠",
+  "sys.tip":"说明","sys.sec_prefs":"偏好","sys.sec_info":"设备信息","sys.sec_log":"事件日志","sys.sec_update":"名称与升级","sys.sec_danger":"危险操作","sys.source":"源码","sys.lang":"语言","sys.img_qual":"URL 图片","sys.img_qual_quality":"效果优先","sys.img_qual_speed":"速度优先","sys.img_qual_hint":"仅影响设备侧 URL 解码（display_url / 唤醒图）。网页本地上传仍为全分辨率。切换后立即保存。","sys.log_hint":"关键事件（配网 / Wi‑Fi / MQTT / 刷屏 / 休眠），约 48KB 或 7 天自动裁剪。用于现场排查。","sys.log_unavailable":"当前分区表无事件日志（旧机应用 OTA 后常见）。完整烧录后可用。","sys.log_size":"大小","sys.log_dl":"下载日志","sys.log_clear":"清空","toast.log_cleared":"事件日志已清空","toast.log_unavailable":"事件日志不可用","toast.queue_full":"设备忙，请稍后再试","toast.sleep_pending":"设备正在进入休眠","toast.oom":"设备内存不足","toast.img_qual_saved":"图片质量已保存","sys.work_mode":"工作模式","sys.work_hint":"默认常开。定时刷新省电轮播；休眠=关机语义，MAIN 唤醒。","sys.mode_always":"常开","sys.mode_always_desc":"Wi‑Fi / MQTT 保持在线；墨水屏静态保持最后一帧，随时可推送更新。","sys.mode_cycle":"定时刷新","sys.mode_cycle_desc":"醒来后在线一段时间（可设窗口、拉唤醒图 / 收指令），然后深度睡眠 N 分钟。适合看板轮播。","sys.mode_hibernate":"休眠","sys.mode_hibernate_desc":"保存后立刻深睡直至短按 MAIN 唤醒；画面保留。适合电池「关机」。","sys.wake_sec":"在线窗（秒）","sys.sleep_min":"周期（分）","sys.wake":"唤醒图","sys.wake_hint":"可选。每次醒来先拉取并全刷该帧，再进入在线窗口。","sys.pwr_save":"保存工作模式","sys.sleep_now":"立即休眠","sys.sleep_now_tip":"设备将深度睡眠，短按 MAIN 唤醒。当前画面会保留。","sys.device":"设备","sys.name":"设备名","sys.ota":"升级","sys.ota_url":"URL 升级","sys.ota_upload":"上传升级","sys.ota_file":"固件文件","sys.ota_progress":"进度","sys.ota_hint":"推荐上传本地固件包；也可填远程 HTTPS URL。升级后重启，新固件自检通过才保留，否则自动回滚。","toast.ota_uploading":"正在上传固件…","toast.ota_ok_reboot":"上传成功，设备重启中…","toast.ota_need_file":"请先选择 .bin 固件文件","toast.ota_bad_file":"文件过小或不是固件包","sys.reboot":"重启设备","sys.factory":"恢复出厂","toast.mode_always":"已选常开 — 点「保存工作模式」生效","toast.mode_cycle":"已选定时刷新 — 点「保存工作模式」生效","toast.mode_hibernate":"已选休眠 — 保存后将深睡","toast.sys_saved":"系统设置已保存","toast.pwr_saved":"工作模式已保存","toast.sleeping":"正在休眠…","ov.sleep_cycle":"{0} 分钟","ov.sleep_off":"休眠",
   "toast.guide_on":"已显示安全区 / 中线","toast.guide_off":"已隐藏布局辅助",
   "toast.color_eink":"预览：Spectra 6 量化","toast.color_source":"预览：原色（未量化）",
   "toast.mode_image":"图片：预览量化与布局","toast.mode_editor":"编辑器：布局 + 六色","toast.mode_md":"Markdown：映射到屏布局",
@@ -1702,7 +1724,7 @@ en:{
   "md.fg":"Text",
   "md.note":"Right side is screen layout preview (not rich text). H1→large · paragraph→body · list→lines.",
   "md.sample":"# CamThink EK410\n\nEdge e‑paper · 1600×1200\n\n- Wi‑Fi / MQTT setup\n- 6‑color display\n",
-  "sys.sec_prefs":"Preferences","sys.sec_info":"Device info","sys.sec_log":"Event log","sys.sec_update":"Name & update","sys.sec_danger":"Danger zone","sys.source":"Source","sys.lang":"Language","sys.img_qual":"URL image","sys.img_qual_quality":"Quality","sys.img_qual_speed":"Speed","sys.img_qual_hint":"Affects on-device URL decode only (display_url / wake image). SoftAP local upload stays full-resolution. Changes save immediately.","sys.log_hint":"Critical events (prov / Wi‑Fi / MQTT / refresh / sleep). Capped ~48KB or 7 days. For field debug.","sys.log_unavailable":"Event log partition missing (common after app-only OTA on older tables). Full flash enables it.","sys.log_size":"Size","sys.log_dl":"Download log","sys.log_clear":"Clear","toast.log_cleared":"Event log cleared","toast.log_unavailable":"Event log unavailable","toast.queue_full":"Device busy — try again","toast.sleep_pending":"Device is entering sleep","toast.oom":"Device out of memory","toast.img_qual_saved":"Image quality saved","sys.work_mode":"Work mode","sys.work_hint":"Default always-on. Timed refresh for battery dashboards; hibernate = off until MAIN.","sys.mode_always":"Always on","sys.mode_always_desc":"Wi‑Fi / MQTT stay online. The e‑ink panel holds the last frame and accepts pushes anytime.","sys.mode_cycle":"Timed refresh","sys.mode_cycle_desc":"Stay online for a configurable window after wake (optional wake image / commands), then deep sleep for N minutes. Good for dashboards.","sys.mode_hibernate":"Hibernate","sys.mode_hibernate_desc":"On save, deep-sleep until a short MAIN press. Panel art is kept. Battery “power off”.","sys.wake_sec":"Online window (s)","sys.sleep_min":"Period (min)","sys.wake":"Wake image","sys.wake_hint":"Optional. Fetched and full-refreshed on each wake before the online window.","sys.pwr_save":"Save work mode","sys.sleep_now":"Sleep now","sys.sleep_now_tip":"Device will deep-sleep. Short-press MAIN to wake. Current panel is kept.","sys.device":"Device","sys.name":"Device name","sys.ota":"Update","sys.ota_url":"URL update","sys.ota_upload":"Upload update","sys.ota_file":"Firmware file","sys.ota_progress":"Progress","sys.ota_hint":"Prefer uploading a local .bin; HTTPS URL also works. Device reboots; new image is kept only after self-check, else bootloader rolls back.","toast.ota_uploading":"Uploading firmware…","toast.ota_ok_reboot":"Upload OK — rebooting…","toast.ota_need_file":"Choose a .bin firmware file first","toast.ota_bad_file":"File too small or not a firmware image","sys.reboot":"Reboot","sys.factory":"Factory reset","toast.mode_always":"Always-on selected — tap Save work mode","toast.mode_cycle":"Timed refresh selected — tap Save work mode","toast.mode_hibernate":"Hibernate selected — save will deep-sleep","toast.sys_saved":"System settings saved","toast.pwr_saved":"Work mode saved","toast.sleeping":"Sleeping…","ov.sleep_cycle":"{0} min","ov.sleep_off":"Hibernate",
+  "sys.tip":"Details","sys.sec_prefs":"Preferences","sys.sec_info":"Device info","sys.sec_log":"Event log","sys.sec_update":"Name & update","sys.sec_danger":"Danger zone","sys.source":"Source","sys.lang":"Language","sys.img_qual":"URL image","sys.img_qual_quality":"Quality","sys.img_qual_speed":"Speed","sys.img_qual_hint":"Affects on-device URL decode only (display_url / wake image). SoftAP local upload stays full-resolution. Changes save immediately.","sys.log_hint":"Critical events (prov / Wi‑Fi / MQTT / refresh / sleep). Capped ~48KB or 7 days. For field debug.","sys.log_unavailable":"Event log partition missing (common after app-only OTA on older tables). Full flash enables it.","sys.log_size":"Size","sys.log_dl":"Download log","sys.log_clear":"Clear","toast.log_cleared":"Event log cleared","toast.log_unavailable":"Event log unavailable","toast.queue_full":"Device busy — try again","toast.sleep_pending":"Device is entering sleep","toast.oom":"Device out of memory","toast.img_qual_saved":"Image quality saved","sys.work_mode":"Work mode","sys.work_hint":"Default always-on. Timed refresh for battery dashboards; hibernate = off until MAIN.","sys.mode_always":"Always on","sys.mode_always_desc":"Wi‑Fi / MQTT stay online. The e‑ink panel holds the last frame and accepts pushes anytime.","sys.mode_cycle":"Timed refresh","sys.mode_cycle_desc":"Stay online for a configurable window after wake (optional wake image / commands), then deep sleep for N minutes. Good for dashboards.","sys.mode_hibernate":"Hibernate","sys.mode_hibernate_desc":"On save, deep-sleep until a short MAIN press. Panel art is kept. Battery “power off”.","sys.wake_sec":"Online window (s)","sys.sleep_min":"Period (min)","sys.wake":"Wake image","sys.wake_hint":"Optional. Fetched and full-refreshed on each wake before the online window.","sys.pwr_save":"Save work mode","sys.sleep_now":"Sleep now","sys.sleep_now_tip":"Device will deep-sleep. Short-press MAIN to wake. Current panel is kept.","sys.device":"Device","sys.name":"Device name","sys.ota":"Update","sys.ota_url":"URL update","sys.ota_upload":"Upload update","sys.ota_file":"Firmware file","sys.ota_progress":"Progress","sys.ota_hint":"Prefer uploading a local .bin; HTTPS URL also works. Device reboots; new image is kept only after self-check, else bootloader rolls back.","toast.ota_uploading":"Uploading firmware…","toast.ota_ok_reboot":"Upload OK — rebooting…","toast.ota_need_file":"Choose a .bin firmware file first","toast.ota_bad_file":"File too small or not a firmware image","sys.reboot":"Reboot","sys.factory":"Factory reset","toast.mode_always":"Always-on selected — tap Save work mode","toast.mode_cycle":"Timed refresh selected — tap Save work mode","toast.mode_hibernate":"Hibernate selected — save will deep-sleep","toast.sys_saved":"System settings saved","toast.pwr_saved":"Work mode saved","toast.sleeping":"Sleeping…","ov.sleep_cycle":"{0} min","ov.sleep_off":"Hibernate",
   "toast.guide_on":"Layout guides on","toast.guide_off":"Layout guides off",
   "toast.color_eink":"Preview: Spectra 6 quantized","toast.color_source":"Preview: original (not quantized)",
   "toast.mode_image":"Image: quantize & layout preview","toast.mode_editor":"Editor: layout + 6‑color","toast.mode_md":"Markdown: mapped to screen layout",
@@ -1753,6 +1775,7 @@ function applyI18n(){
   if (md && !md.dataset.dirty) md.value = t('md.sample');
   if (typeof setWifiPassRequired === 'function' && typeof wifiSecure !== 'undefined') setWifiPassRequired(wifiSecure);
   if (typeof syncColorUI === 'function') { /* syncColorUI calls redraw */ syncColorUI(); }
+  if (typeof window.__syncTips === 'function') window.__syncTips();
 }
 function setLang(next){ lang = next; try{ if(lsStore) lsStore.setItem('ek410_lang', lang); }catch(_){} applyI18n(); }
 
@@ -2608,12 +2631,10 @@ function prepEinkSample(r,g,b){
   };
   return [lift(r), lift(g), lift(b)];
 }
-/* Grey handling, the same as the firmware's dither (main/img_dither.c) and
- * tools/frame_convert.py. Channels at most this far apart are a grey and take
- * black or white only: with 8 a cream or grey-blue fill was a colour, and
- * black and yellow dots over it turned a light dashboard dark and dirty.
- * A grey at least this light (after the lift) is the paper: plain white. */
-const E6_GREY_SPREAD=32, E6_WHITE_FROM=205;
+/* Grey handling, same as main/img_dither.c. Below E6_GREY_SPREAD → always
+ * black/white. Up to E6_GREY_SOFT, still grey unless a chromatic ink is
+ * within E6_GREY_SOFT_NEAR (warm plastic shade must not become orange). */
+const E6_GREY_SPREAD=32, E6_GREY_SOFT=64, E6_GREY_SOFT_NEAR=5000, E6_WHITE_FROM=205;
 const E6_BLACK_RGB=E6_INK[0].rgb, E6_WHITE_RGB=E6_INK[1].rgb, E6_PAPER_RGB=[255,255,255];
 /**
  * Serpentine Floyd–Steinberg with soft error limit.
@@ -2640,8 +2661,15 @@ function ditherE6Buffer(buf, w, h, onPixel){
       const p=(y*w+x)*3;
       const [sr,sg,sb]=prepEinkSample(src[p],src[p+1],src[p+2]);
       let ink, er, eg, eb;
-      const sHi=Math.max(sr,sg,sb), sLo=Math.min(sr,sg,sb);
-      if(sHi-sLo<E6_GREY_SPREAD){
+      const sHi=Math.max(sr,sg,sb), sLo=Math.min(sr,sg,sb), spGrey=sHi-sLo;
+      let nearChr=1e15;
+      for(let i=2;i<E6_INK.length;i++){
+        const q=prepEinkSample(E6_INK[i].rgb[0],E6_INK[i].rgb[1],E6_INK[i].rgb[2]);
+        const d2=(sr-q[0])*(sr-q[0])+(sg-q[1])*(sg-q[1])+(sb-q[2])*(sb-q[2]);
+        if(d2<nearChr) nearChr=d2;
+      }
+      const asGrey=(spGrey<E6_GREY_SPREAD) || (spGrey<E6_GREY_SOFT && nearChr>E6_GREY_SOFT_NEAR);
+      if(asGrey){
         if((sr+sg+sb)/3>=E6_WHITE_FROM){
           ink=E6_INK[1]; er=eg=eb=0;   /* the paper: nothing to diffuse */
         }else{
@@ -5229,6 +5257,68 @@ document.addEventListener('visibilitychange',()=>{
   let saved='landscape';
   try{ saved=(lsStore&&lsStore.getItem('ek410_panel_orient'))||'landscape'; }catch(_){}
   applyPanelOrient(saved, {persist:false, silent:true});
+})();
+/* Notes on the system page: a circle-! opens a short tooltip (tap on touch, hover on desktop). */
+(function(){
+  const pop=$('tipPop');
+  if(!pop) return;
+  let openBtn=null;
+  const fine=window.matchMedia('(hover:hover) and (pointer:fine)');
+  function closeTip(){
+    openBtn=null;
+    pop.hidden=true;
+    document.querySelectorAll('.tip.on').forEach(b=>b.classList.remove('on'));
+  }
+  function openTip(btn){
+    const key=btn.getAttribute('data-tip');
+    if(!key) return;
+    pop.textContent=t(key);
+    pop.hidden=false;
+    document.querySelectorAll('.tip.on').forEach(b=>{ if(b!==btn) b.classList.remove('on'); });
+    btn.classList.add('on');
+    openBtn=btn;
+    const r=btn.getBoundingClientRect();
+    if(r.bottom<0 || r.top>window.innerHeight){ pop.hidden=true; return; }
+    const pw=pop.offsetWidth, ph=pop.offsetHeight;
+    let left=r.left;
+    if(left+pw>window.innerWidth-12) left=Math.max(12, window.innerWidth-pw-12);
+    let top=r.bottom+8;
+    if(top+ph>window.innerHeight-12) top=Math.max(8, r.top-ph-8);
+    pop.style.left=left+'px';
+    pop.style.top=Math.max(8, top)+'px';
+  }
+  window.__syncTips=function(){
+    document.querySelectorAll('.tip[data-tip]').forEach(el=>{
+      el.setAttribute('aria-label', t('sys.tip'));
+    });
+    if(openBtn) openTip(openBtn);
+  };
+  document.addEventListener('click', (e)=>{
+    const btn=e.target.closest && e.target.closest('.tip');
+    if(btn){
+      e.preventDefault();
+      if(openBtn===btn && !fine.matches) closeTip();
+      else openTip(btn);
+      return;
+    }
+    if(openBtn) closeTip();
+  });
+  document.addEventListener('keydown', (e)=>{ if(e.key==='Escape') closeTip(); });
+  window.addEventListener('scroll', ()=>{ if(openBtn) openTip(openBtn); }, true);
+  window.addEventListener('resize', ()=>{ if(openBtn) openTip(openBtn); });
+  document.addEventListener('mouseover', (e)=>{
+    if(!fine.matches) return;
+    const btn=e.target.closest && e.target.closest('.tip');
+    if(btn) openTip(btn);
+  });
+  document.addEventListener('mouseout', (e)=>{
+    if(!fine.matches) return;
+    const btn=e.target.closest && e.target.closest('.tip');
+    if(!btn || openBtn!==btn) return;
+    const to=e.relatedTarget;
+    if(to && btn.contains(to)) return;
+    closeTip();
+  });
 })();
 applyI18n();
 </script>
