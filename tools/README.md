@@ -6,7 +6,7 @@ Repository: [https://github.com/camthink-ai/EK410](https://github.com/camthink-a
 |--------|---------|
 | `gen_www.py` | Embed `main/www/index.html` → `main/www_html.h` |
 | `bump_version.py` | Sync `VERSION` ↔ `main/version.h` (+ CHANGELOG stub) |
-| `build_release.sh` | fullclean (fatal when it fails) + a config regenerated from `sdkconfig.defaults` + build single `ek410` → `dist/ek410.bin` |
+| `build_release.sh` | fullclean (fatal when it fails) + a config regenerated from `sdkconfig.defaults` + build single `ek410` → `dist/ek410.bin` & `dist/ek410-v<VERSION>.zip` |
 | `flash_release.sh` | Flash bootloader + table + image to both OTA slots |
 | `ct_prov_xor_test.py` | SoftAP ↔ BLE in-process XOR smoke over serial |
 | `ct_prov_softap_test.py` | SoftAP CT-Prov smoke helper |

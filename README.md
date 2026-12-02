@@ -119,7 +119,7 @@ idf.py -p PORT flash monitor
 ### Convenience scripts
 
 ```bash
-bash tools/build_release.sh        # releases: fresh config from sdkconfig.defaults → dist/ek410.bin
+bash tools/build_release.sh        # releases: fresh config from sdkconfig.defaults → dist/ek410.bin & dist/ek410-v<VERSION>.zip
 bash tools/flash_release.sh PORT    # flash bootloader + table + image (both OTA slots)
 ```
 

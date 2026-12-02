@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the single EK410 release image (SoftAP XOR BLE CT-Prov in one firmware).
-# Output: dist/ek410.bin (+ bootloader, partition table, ota_data).
+# Output: dist/ek410.bin (+ bootloader, partition table, ota_data) and dist/ek410-v<VERSION>.zip.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -38,11 +38,23 @@ cp -f build/ota_data_initial.bin "$DIST/ota_data_initial.bin"
 python3 - <<'PY'
 from pathlib import Path
 import hashlib
-p = Path("dist/ek410.bin")
+import zipfile
+
+dist = Path("dist")
+p = dist / "ek410.bin"
 data = p.read_bytes()
 assert b"ek410\0" in data, "project_name ek410 not found in binary"
 sha = hashlib.sha256(data).hexdigest()[:12]
 print(f"OK {p} ({p.stat().st_size} bytes) sha256={sha}…")
+
+ver = Path("VERSION").read_text(encoding="utf-8").strip()
+zip_path = dist / f"ek410-v{ver}.zip"
+entries = ("bootloader.bin", "partition-table.bin", "ota_data_initial.bin", "ek410.bin")
+with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    for name in entries:
+        zf.write(dist / name, arcname=name)
+zsha = hashlib.sha256(zip_path.read_bytes()).hexdigest()[:12]
+print(f"OK {zip_path} ({zip_path.stat().st_size} bytes) sha256={zsha}…")
 PY
 
 echo "Done — flash with: bash tools/flash_release.sh PORT"
