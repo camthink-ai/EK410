@@ -214,6 +214,13 @@ def main():
     bringup = fn_body(mqtt_c, r"static\s+void\s+mqtt_bringup_step\s*\(")
     check("mqtt_bringup_step coalesces fragmented heap when !s_testProbeActive",
           "internal_heap_needs_coalesce(" in bringup and "!s_testProbeActive" in bringup)
+    check("display URL paths use url_guard_allow_lan while OTA stays strict",
+          "url_guard_allow_lan(" in fn_body(epd_c, r"int\s+epd_url_frame\s*\(") and
+          "url_guard_allow_lan(" in proxy_dl and
+          "url_guard_allow_lan(" not in read("main/ota.c"))
+    ca_load = fn_body(read("main/config.c"), r"static\s+void\s+mqtt_ca_load_from_nvs\s*\(")
+    check("mqtt_ca_load_from_nvs allocates CA buffer on heap rather than stack",
+          "tmp[MQTT_CA_PEM_MAX]" not in ca_load and ("calloc(" in ca_load or "malloc(" in ca_load))
 
     if failed:
         print("FAIL " + ", ".join(failed))

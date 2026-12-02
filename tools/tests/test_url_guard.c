@@ -68,6 +68,25 @@ int main(void)
     expect(url_guard_allow("https://[::ffff:1.1.1.1]/img.png", err, sizeof(err)), "::ffff:1.1.1.1 allowed");
     expect(url_guard_allow("https://[64:ff9b::1.1.1.1]/img.png", err, sizeof(err)), "NAT64 public allowed");
 
+    /* Intranet mode: allow RFC1918 / CGNAT / ULA, keep loopback/link-local/multicast blocked */
+    expect(url_guard_allow_lan("http://192.168.31.25:9375/api/share/x/snapshot?format=ek410-frame", err, sizeof(err)),
+           "lan: 192.168 allowed");
+    expect(url_guard_allow_lan("http://10.0.0.1/img.jpg", err, sizeof(err)), "lan: 10/8 allowed");
+    expect(url_guard_allow_lan("http://172.16.5.10/a.bin", err, sizeof(err)), "lan: 172.16/12 allowed");
+    expect(url_guard_allow_lan("http://100.64.0.1/a.png", err, sizeof(err)), "lan: 100.64/10 CGNAT allowed");
+    expect(url_guard_allow_lan("http://[fd12:3456::1]/a.png", err, sizeof(err)), "lan: IPv6 ULA allowed");
+    expect(url_guard_allow_lan("http://[::ffff:192.168.31.25]/a", err, sizeof(err)), "lan: v4-mapped 192.168 allowed");
+    expect(url_guard_allow_lan("https://1.1.1.1/a.png", err, sizeof(err)), "lan: public allowed");
+
+    expect(!url_guard_allow_lan("http://localhost/x", err, sizeof(err)), "lan: localhost blocked");
+    expect(!url_guard_allow_lan("http://127.0.0.1/x", err, sizeof(err)), "lan: 127.0.0.1 blocked");
+    expect(!url_guard_allow_lan("http://0.0.0.0/x", err, sizeof(err)), "lan: 0.0.0.0 blocked");
+    expect(!url_guard_allow_lan("http://169.254.169.254/latest", err, sizeof(err)), "lan: link-local blocked");
+    expect(!url_guard_allow_lan("http://224.0.0.1/x", err, sizeof(err)), "lan: multicast blocked");
+    expect(!url_guard_allow_lan("http://[::1]/x", err, sizeof(err)), "lan: ::1 blocked");
+    expect(!url_guard_allow_lan("http://[fe80::1]/x", err, sizeof(err)), "lan: fe80::/10 blocked");
+    expect(!url_guard_allow_lan("file:///etc/passwd", err, sizeof(err)), "lan: file:// blocked");
+
     printf("RESULT: %s - %d checks, %d failed\n", fails ? "fail" : "pass", checks, fails);
     return fails ? 1 : 0;
 }

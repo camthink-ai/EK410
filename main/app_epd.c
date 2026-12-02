@@ -498,7 +498,7 @@ static void render_task(void *arg)
                 msg->proxy->done = true;
                 taskEXIT_CRITICAL(&s_proxyMux);
                 if (orphaned) {
-                    free(msg->proxy->data);
+                    epd_proxy_job_free_bufs(msg->proxy);
                     if (msg->proxy_done) {
                         vSemaphoreDelete(msg->proxy_done);
                         msg->proxy_done = NULL;
@@ -715,7 +715,7 @@ static void render_queue_drop_pending(const char *reason)
             orphaned = msg->proxy->orphaned;
             taskEXIT_CRITICAL(&s_proxyMux);
             if (orphaned) {
-                free(msg->proxy->data);
+                epd_proxy_job_free_bufs(msg->proxy);
                 free(msg->proxy);
                 msg->proxy = NULL;
                 if (msg->proxy_done) {
@@ -980,6 +980,21 @@ int app_epd_ota_async(const char *url)
     return queue_render_owned(msg, 0);
 }
 
+void epd_proxy_job_free_bufs(epd_proxy_job_t *job)
+{
+    if (!job) {
+        return;
+    }
+    free(job->data);
+    job->data = NULL;
+    for (int i = 0; i < EPD_PROXY_SEGS; i++) {
+        free(job->segs[i]);
+        job->segs[i] = NULL;
+        job->seg_len[i] = 0;
+    }
+    job->len = 0;
+}
+
 int app_epd_proxy_fetch(epd_proxy_job_t *job, int timeout_ms, char *err_out, size_t err_len,
                         bool *job_released)
 {
@@ -997,6 +1012,10 @@ int app_epd_proxy_fetch(epd_proxy_job_t *job, int timeout_ms, char *err_out, siz
     }
     job->data = NULL;
     job->len = 0;
+    for (int i = 0; i < EPD_PROXY_SEGS; i++) {
+        job->segs[i] = NULL;
+        job->seg_len[i] = 0;
+    }
     job->ctype[0] = '\0';
     job->err[0] = '\0';
     job->orphaned = false;
@@ -1040,7 +1059,7 @@ int app_epd_proxy_fetch(epd_proxy_job_t *job, int timeout_ms, char *err_out, siz
         taskEXIT_CRITICAL(&s_proxyMux);
         if (completed) {
             xSemaphoreTake(done, portMAX_DELAY);
-            free(job->data);
+            epd_proxy_job_free_bufs(job);
             free(job);
             vSemaphoreDelete(done);
         }
@@ -1062,6 +1081,61 @@ int app_epd_proxy_fetch(epd_proxy_job_t *job, int timeout_ms, char *err_out, siz
 #define PROXY_FETCH_MAX (768 * 1024)
 #define PROXY_FETCH_CHUNK 4096
 
+#define BODY_SEGS EPD_PROXY_SEGS
+typedef struct {
+    uint8_t *p;
+    size_t len;
+} body_seg_t;
+
+static void body_segs_free(body_seg_t *seg)
+{
+    for (int i = 0; i < BODY_SEGS; i++) {
+        free(seg[i].p);
+        seg[i].p = NULL;
+        seg[i].len = 0;
+    }
+}
+
+/* Fill `seg` with up to BODY_SEGS blocks covering `need` bytes. Each piece
+ * takes as much as the current largest free block allows (up to what is still
+ * needed). Call only after HTTP headers are in — TLS already holds its
+ * buffers, so do not hold URL_BODY_RESERVE back from the first piece. */
+static size_t body_segs_alloc(body_seg_t *seg, size_t need)
+{
+    size_t got = 0;
+    for (int i = 0; i < BODY_SEGS && got < need; i++) {
+        size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        size_t want = need - got;
+        if (want > largest) {
+            want = largest;
+        }
+        if (want == 0) {
+            break;
+        }
+        seg[i].p = heap_caps_malloc(want, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!seg[i].p) {
+            break;
+        }
+        seg[i].len = want;
+        got += want;
+    }
+    return got;
+}
+
+/* Byte `off` of the segmented body, and how many bytes are contiguous there. */
+static const uint8_t *body_seg_at(const body_seg_t *seg, size_t off, size_t *room)
+{
+    for (int i = 0; i < BODY_SEGS; i++) {
+        if (off < seg[i].len) {
+            *room = seg[i].len - off;
+            return seg[i].p + off;
+        }
+        off -= seg[i].len;
+    }
+    *room = 0;
+    return NULL;
+}
+
 /**
  * esp_http_client follows redirects only inside esp_http_client_perform();
  * the open → fetch_headers → read sequence used here stopped at the 3xx
@@ -1069,7 +1143,7 @@ int app_epd_proxy_fetch(epd_proxy_job_t *job, int timeout_ms, char *err_out, siz
  * URL_MAX_REDIRECTS hops with IDF's own esp_http_client_set_redirection()
  * (relative or absolute targets, http → https; an https page cannot
  * downgrade to http). Each hop (initial URL and every redirect target) is
- * checked with url_guard_allow before connect. Returns ESP_OK with the final
+ * checked with url_guard_allow_lan before connect. Returns ESP_OK with the final
  * status and Content-Length; ESP_ERR_INVALID_ARG if a hop is blocked;
  * *status is the 3xx itself when it could not be followed, so the caller
  * reports it exactly as it did before.
@@ -1085,7 +1159,7 @@ static esp_err_t url_open_follow(esp_http_client_handle_t client, int *status, l
         if (esp_http_client_get_url(client, cur, sizeof(cur)) != ESP_OK) {
             cur[0] = '\0';
         }
-        if (!url_guard_allow(cur[0] ? cur : NULL, why, sizeof(why))) {
+        if (!url_guard_allow_lan(cur[0] ? cur : NULL, why, sizeof(why))) {
             ESP_LOGE(TAG, "url blocked at hop %d: %s", hop, why);
             return ESP_ERR_INVALID_ARG;
         }
@@ -1116,7 +1190,7 @@ static void epd_proxy_download(epd_proxy_job_t *job)
     ESP_LOGI(TAG, "proxy fetch %.96s%s", job->url, strlen(job->url) > 96 ? "…" : "");
     {
         char why[40];
-        if (!url_guard_allow(job->url, why, sizeof(why))) {
+        if (!url_guard_allow_lan(job->url, why, sizeof(why))) {
             snprintf(job->err, sizeof(job->err), "%s", why);
             return;
         }
@@ -1173,30 +1247,46 @@ static void epd_proxy_download(epd_proxy_job_t *job)
         snprintf(job->err, sizeof(job->err), "HTTP status %d", status);
         goto out_close;
     }
-    if (clen > (long)PROXY_FETCH_MAX) {
+    const size_t raw_need = (size_t)EPD_HALF_BYTES * 2;
+    if (clen > 0 && clen > (long)PROXY_FETCH_MAX && (size_t)clen != raw_need) {
         snprintf(job->err, sizeof(job->err), "file >768KB limit");
         goto out_close;
     }
-    size_t cap = (clen > 0) ? (size_t)clen : PROXY_FETCH_MAX;
-    uint8_t *body = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!body) {
-        body = malloc(cap);
+    size_t cap = (clen > 0) ? (size_t)clen : raw_need;
+    uint8_t *body = NULL;
+    body_seg_t seg[BODY_SEGS] = { 0 };
+    if (cap != raw_need) {
+        body = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!body) {
+            body = malloc(cap);
+        }
     }
     if (!body) {
-        snprintf(job->err, sizeof(job->err), "download OOM");
-        goto out_close;
+        size_t got = body_segs_alloc(seg, cap);
+        if (got < cap) {
+            body_segs_free(seg);
+            snprintf(job->err, sizeof(job->err), "download OOM");
+            goto out_close;
+        }
     }
     size_t total = 0;
     while (total < cap) {
         if (!s_acceptJobs) {
             free(body);
+            body_segs_free(seg);
             snprintf(job->err, sizeof(job->err), "sleep pending");
             goto out_close;
         }
         int want = (int)((cap - total) > PROXY_FETCH_CHUNK ? PROXY_FETCH_CHUNK : (cap - total));
-        int got = esp_http_client_read(client, (char *)body + total, want);
+        size_t room = 0;
+        uint8_t *dst = body ? (body + total) : (uint8_t *)body_seg_at(seg, total, &room);
+        if (!body && (size_t)want > room) {
+            want = (int)room;
+        }
+        int got = esp_http_client_read(client, (char *)dst, want);
         if (got < 0) {
             free(body);
+            body_segs_free(seg);
             snprintf(job->err, sizeof(job->err), "http read error");
             goto out_close;
         }
@@ -1212,30 +1302,58 @@ static void epd_proxy_download(epd_proxy_job_t *job)
         int extra = esp_http_client_read(client, probe, 1);
         if (extra > 0) {
             free(body);
+            body_segs_free(seg);
             snprintf(job->err, sizeof(job->err), "file >768KB limit");
             goto out_close;
         }
     }
     if (total == 0) {
         free(body);
+        body_segs_free(seg);
         snprintf(job->err, sizeof(job->err), "empty download");
         goto out_close;
     }
-    img_fmt_t fmt = img_sniff_format(body, total);
+    size_t seg0_have = total < seg[0].len ? total : seg[0].len;
+    img_fmt_t fmt = img_sniff_format(body ? body : seg[0].p, body ? total : seg0_have);
+    if ((fmt == IMG_FMT_JPEG || fmt == IMG_FMT_PNG || fmt == IMG_FMT_WEBP) &&
+        total > PROXY_FETCH_MAX) {
+        free(body);
+        body_segs_free(seg);
+        snprintf(job->err, sizeof(job->err), "file >768KB limit");
+        goto out_close;
+    }
     if (fmt == IMG_FMT_JPEG) {
         snprintf(job->ctype, sizeof(job->ctype), "image/jpeg");
     } else if (fmt == IMG_FMT_PNG) {
         snprintf(job->ctype, sizeof(job->ctype), "image/png");
     } else if (fmt == IMG_FMT_WEBP) {
         snprintf(job->ctype, sizeof(job->ctype), "image/webp");
+    } else if (fmt == IMG_FMT_RAW4BPP || (total == raw_need && fmt == IMG_FMT_UNKNOWN)) {
+        snprintf(job->ctype, sizeof(job->ctype), "image/x-ek410-raw");
     } else {
         free(body);
-        snprintf(job->err, sizeof(job->err), "not JPEG/PNG/WebP");
+        body_segs_free(seg);
+        snprintf(job->err, sizeof(job->err), "not JPEG/PNG/WebP/raw");
         goto out_close;
     }
-    job->data = body;
+    if (body) {
+        job->data = body;
+    } else {
+        size_t rem = total;
+        for (int i = 0; i < BODY_SEGS; i++) {
+            if (seg[i].p && rem > 0) {
+                size_t take = rem < seg[i].len ? rem : seg[i].len;
+                job->segs[i] = seg[i].p;
+                job->seg_len[i] = take;
+                rem -= take;
+            } else {
+                free(seg[i].p);
+            }
+        }
+    }
     job->len = total;
-    ESP_LOGI(TAG, "proxy fetch ok %u %s", (unsigned)total, job->ctype);
+    ESP_LOGI(TAG, "proxy fetch ok %u %s%s", (unsigned)total, job->ctype,
+             body ? "" : " (segmented)");
 
 out_close:
     esp_http_client_close(client);
@@ -1739,69 +1857,6 @@ static unsigned char codes_cover_pixel(int lx, int ly, void *ctx)
     return img_codes_cover_pixel(c->codes, c->sw, c->sh, lx, ly);
 }
 
-/* A URL body only has to be read in order. The web UI polls the device every
- * few seconds, and each poll leaves a 208-byte TCP control block above MQTT's
- * buffers for two minutes: once MQTT stopped for a download that cut the free
- * PSRAM to 826 KB beside 230 KB — too small for a 937 KB raw frame or an
- * ~857 KB JPEG in one piece. Bodies are therefore read into up to BODY_SEGS
- * blocks. For a raw frame the blocks are taken after the response headers
- * (TLS buffers already exist). JPEG/PNG use the same pieces: the decoders
- * already read through callbacks. */
-#define BODY_SEGS 3
-typedef struct {
-    uint8_t *p;
-    size_t len;
-} body_seg_t;
-
-static void body_segs_free(body_seg_t *seg)
-{
-    for (int i = 0; i < BODY_SEGS; i++) {
-        free(seg[i].p);
-        seg[i].p = NULL;
-        seg[i].len = 0;
-    }
-}
-
-/* Fill `seg` with up to BODY_SEGS blocks covering `need` bytes. Each piece
- * takes as much as the current largest free block allows (up to what is still
- * needed). Call only after HTTP headers are in — TLS already holds its
- * buffers, so do not hold URL_BODY_RESERVE back from the first piece. */
-static size_t body_segs_alloc(body_seg_t *seg, size_t need)
-{
-    size_t got = 0;
-    for (int i = 0; i < BODY_SEGS && got < need; i++) {
-        size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        size_t want = need - got;
-        if (want > largest) {
-            want = largest;
-        }
-        if (want == 0) {
-            break;
-        }
-        seg[i].p = heap_caps_malloc(want, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!seg[i].p) {
-            break;
-        }
-        seg[i].len = want;
-        got += want;
-    }
-    return got;
-}
-
-/* Byte `off` of the segmented body, and how many bytes are contiguous there. */
-static const uint8_t *body_seg_at(const body_seg_t *seg, size_t off, size_t *room)
-{
-    for (int i = 0; i < BODY_SEGS; i++) {
-        if (off < seg[i].len) {
-            *room = seg[i].len - off;
-            return seg[i].p + off;
-        }
-        off -= seg[i].len;
-    }
-    *room = 0;
-    return NULL;
-}
-
 static int stream_raw_native(body_seg_t *seg, size_t len)
 {
     size_t room = 0;
@@ -1865,7 +1920,7 @@ int epd_url_frame(const char *url)
     }
     {
         char why[40];
-        if (!url_guard_allow(url, why, sizeof(why))) {
+        if (!url_guard_allow_lan(url, why, sizeof(why))) {
             url_fail(why);
             return -1;
         }

@@ -22,6 +22,13 @@ extern "C" {
  */
 bool url_guard_allow(const char *url, char *err, int errLen);
 
+/**
+ * Same scheme/loopback/link-local/multicast/metadata checks as url_guard_allow(),
+ * while allowing RFC1918 / CGNAT / IPv6 ULA intranet hosts (used for LAN/self-hosted
+ * NeoMind image/frame fetches; OTA stays strict via url_guard_allow).
+ */
+bool url_guard_allow_lan(const char *url, char *err, int errLen);
+
 #ifdef __cplusplus
 }
 #endif

@@ -2180,6 +2180,9 @@ function applyPanelOrient(orient, opts){
   if(persist && lsStore){
     try{ lsStore.setItem('ek410_panel_orient', panelOrient); }catch(_){}
   }
+  if(typeof renderRawUrlFramePreview==='function' && typeof _rawUrlFrame!=='undefined' && _rawUrlFrame){
+    renderRawUrlFramePreview();
+  }
   if(typeof syncColorUI==='function') syncColorUI();
   else if(typeof redrawAll==='function') redrawAll();
   if((typeof _ovPanelBytes==='undefined' || !_ovPanelBytes) && typeof scheduleOverviewPanelRefresh==='function'){
@@ -3955,6 +3958,19 @@ document.querySelectorAll('#edImgTonePills button').forEach(b=>{
   });
 });
 let _urlPreviewSrc='';
+let _rawUrlFrame=null; /* Uint8Array(960000) when URL points to native 4bpp raw frame */
+async function renderRawUrlFramePreview(){
+  if(!_rawUrlFrame) return;
+  const id=nativeFrameToImageData(_rawUrlFrame);
+  const c=document.createElement('canvas');
+  c.width=PANEL_W; c.height=PANEL_H;
+  c.getContext('2d').putImageData(id,0,0);
+  const bmp=await createImageBitmap(c);
+  if(imgBitmap){ try{ imgBitmap.close(); }catch(_){} }
+  imgBitmap=bmp;
+  drawImagePreview();
+  syncImgPushGate();
+}
 let mqttUiBusy=false;
 function syncImgPushGate(){
   /* Header push stays clickable for UX, but MQTT busy short-circuits with a toast. */
@@ -3996,6 +4012,7 @@ function updateMqttBusyProgress(secLeft){
 function clearImgPreview(){
   if(imgBitmap){ try{ imgBitmap.close(); }catch(_){} }
   imgBitmap=null;
+  _rawUrlFrame=null;
   _urlPreviewSrc='';
   _urlProxyGen++; /* cancel in-flight URL preview that could overwrite */
   drawImagePreview();
@@ -4004,6 +4021,7 @@ function clearImgPreview(){
 async function adoptImgBitmap(bmp, urlSrc){
   if(imgBitmap){ try{ imgBitmap.close(); }catch(_){} }
   imgBitmap=bmp;
+  _rawUrlFrame=null;
   _urlPreviewSrc=urlSrc||'';
   if(!urlSrc){
     _urlProxyGen++; /* local file/last-frame wins over a late proxyImage */
@@ -4270,6 +4288,16 @@ function loadUrlIntoPreview(url){
         if(j&&j.msg) msg=mapProxyErr(j.msg);
       }catch(_){}
       throw new Error(msg);
+    }
+    if(ct.includes('image/x-ek410-raw') || ct.includes('application/octet-stream')){
+      const ab=await res.arrayBuffer();
+      if(gen!==_urlProxyGen) return;
+      if(ab.byteLength!==FRAME_BYTES) throw new Error('bad frame size');
+      _rawUrlFrame=new Uint8Array(ab);
+      _urlPreviewSrc=u;
+      await renderRawUrlFramePreview();
+      toast(t('toast.url_ok'));
+      return;
     }
     const blob=await res.blob();
     if(gen!==_urlProxyGen) return;
@@ -5466,12 +5494,7 @@ function fitDrawImage(ctx, bmp, fit){
   ctx.imageSmoothingQuality='high';
   ctx.drawImage(bmp,dx,dy,dw,dh);
 }
-async function uploadPanelCanvas(panelCanvas, opts, exactSnap){
-  const ctx=panelCanvas.getContext('2d',{willReadFrequently:true});
-  const img=ctx.getImageData(0,0,PANEL_W,PANEL_H);
-  toast(lang==='zh'?(exactSnap?'打包帧数据…':'抖动转换中…'):(exactSnap?'Packing frame…':'Dithering…'));
-  await new Promise(r=>setTimeout(r,30));
-  const frame=exactSnap ? snapToFrame(img) : ditherToFrame(img, opts);
+async function uploadRawFrameBytes(frame){
   _uploadInFlight=true;
   try{
     if(_lfActiveCtrl){
@@ -5516,12 +5539,24 @@ async function uploadPanelCanvas(panelCanvas, opts, exactSnap){
     _uploadInFlight=false;
   }
 }
+async function uploadPanelCanvas(panelCanvas, opts, exactSnap){
+  const ctx=panelCanvas.getContext('2d',{willReadFrequently:true});
+  const img=ctx.getImageData(0,0,PANEL_W,PANEL_H);
+  toast(lang==='zh'?(exactSnap?'打包帧数据…':'抖动转换中…'):(exactSnap?'Packing frame…':'Dithering…'));
+  await new Promise(r=>setTimeout(r,30));
+  const frame=exactSnap ? snapToFrame(img) : ditherToFrame(img, opts);
+  await uploadRawFrameBytes(frame);
+}
 async function pushImageToDevice(){
   const u=imageSourceUrl();
   /* URL path: preview first (proxyImage → imgBitmap), then SoftAP dither + uploadFrame. */
   if(u){
     if(!imgBitmap || u!==_urlPreviewSrc){
       throw new Error(t('toast.need_preview'));
+    }
+    if(_rawUrlFrame){
+      await uploadRawFrameBytes(_rawUrlFrame);
+      return;
     }
   } else if(!imgBitmap){
     throw new Error(t('toast.need_preview'));

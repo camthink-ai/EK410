@@ -1083,6 +1083,8 @@ static esp_err_t display_proxy_image_handle(httpd_req_t *req)
     cJSON_Delete(root);
 
     s_proxy_busy = true;
+    http_bulk_begin();
+    wifi_throughput_boost(true);
     ESP_LOGI(TAG, "proxyImage queue %.96s%s", job->url, strlen(job->url) > 96 ? "…" : "");
     /* May wait behind splash/panel refresh (20–40s) then TLS download. On
      * failure job may already be freed: use the out-params, not *job. */
@@ -1094,23 +1096,49 @@ static esp_err_t display_proxy_image_handle(httpd_req_t *req)
         strlcpy(errcopy, perr[0] ? perr : "proxy fail", sizeof(errcopy));
         ESP_LOGW(TAG, "proxyImage fail: %s", errcopy);
         if (!proxy_released) {
-            free(job->data);
+            epd_proxy_job_free_bufs(job);
             free(job);
             /* the fetch dropped the telemetry preview; nothing was committed */
             app_epd_preview_restore();
         }
+        wifi_radio_awake_kick();
+        wifi_throughput_boost(false);
+        esp_err_t eresp = send_err(req, errcopy);
+        http_bulk_end();
+        mqtt_restore_after_temp_stop();
         s_proxy_busy = false;
-        return send_err(req, errcopy);
+        return eresp;
     }
 
     softap_touch();
     httpd_resp_set_type(req, job->ctype[0] ? job->ctype : "application/octet-stream");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    esp_err_t res = httpd_resp_send(req, (const char *)job->data, job->len);
-    free(job->data);
+    esp_err_t res = ESP_OK;
+    if (job->data) {
+        res = httpd_resp_send(req, (const char *)job->data, job->len);
+    } else {
+        for (int i = 0; i < EPD_PROXY_SEGS && res == ESP_OK; i++) {
+            const uint8_t *p = job->segs[i];
+            size_t rem = job->seg_len[i];
+            while (rem > 0 && res == ESP_OK) {
+                size_t n = rem > 8192 ? 8192 : rem;
+                res = httpd_resp_send_chunk(req, (const char *)p, (ssize_t)n);
+                p += n;
+                rem -= n;
+            }
+        }
+        if (res == ESP_OK) {
+            res = httpd_resp_send_chunk(req, NULL, 0);
+        }
+    }
+    epd_proxy_job_free_bufs(job);
     free(job);
-    s_proxy_busy = false;
     app_epd_preview_restore();
+    wifi_radio_awake_kick();
+    wifi_throughput_boost(false);
+    http_bulk_end();
+    mqtt_restore_after_temp_stop();
+    s_proxy_busy = false;
     return res;
 }
 
@@ -1943,10 +1971,12 @@ void http_server_start(void)
     /* Canvas/upload + ctprov Wi-Fi scan need headroom beyond 4KB default.
      * Do NOT raise to 32KB — each httpd worker would exhaust C61 internal RAM.
      * 5K + static prov 4K .bss leaves room for httpd_start after Wi-Fi. */
-    /* SoftAP + MQTT: leaner httpd. esp_http_server uses ONE server task for
-     * multiple sockets — max_open_sockets cuts socket/lwIP cost, not N stacks. */
+    /* Keep httpd stack at 4608 B in both STA and SoftAP: measured peak usage
+     * across all handlers is ~2.65 KB (~1.95 KB headroom), and 4608 B fits the
+     * secondary internal heap block alongside MQTT even after NimBLE's one-time
+     * init (~728 B), keeping the 13 KB primary block intact after BLE exit. */
     const bool softap = wifi_softap_is_up();
-    config.stack_size = softap ? 5120 : 5632;
+    config.stack_size = 4608;
     config.max_open_sockets = softap ? 2 : 3;
     /* setWifiParam may block up to ~20s while trying STA association */
     config.recv_wait_timeout = 30;

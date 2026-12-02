@@ -27,7 +27,7 @@ static void set_err(char *err, int errLen, const char *why)
     }
 }
 
-static bool ipv4_is_blocked(const uint8_t b[4])
+static bool ipv4_is_blocked(const uint8_t b[4], bool allow_lan)
 {
     /* 0.0.0.0/8 — "this" network / current network */
     if (b[0] == 0) {
@@ -38,19 +38,19 @@ static bool ipv4_is_blocked(const uint8_t b[4])
         return true;
     }
     /* 10.0.0.0/8 */
-    if (b[0] == 10) {
+    if (!allow_lan && b[0] == 10) {
         return true;
     }
     /* 100.64.0.0/10 — CGNAT / shared address space */
-    if (b[0] == 100 && (b[1] >= 64 && b[1] <= 127)) {
+    if (!allow_lan && b[0] == 100 && (b[1] >= 64 && b[1] <= 127)) {
         return true;
     }
     /* 172.16.0.0/12 */
-    if (b[0] == 172 && (b[1] >= 16 && b[1] <= 31)) {
+    if (!allow_lan && b[0] == 172 && (b[1] >= 16 && b[1] <= 31)) {
         return true;
     }
     /* 192.168.0.0/16 */
-    if (b[0] == 192 && b[1] == 168) {
+    if (!allow_lan && b[0] == 192 && b[1] == 168) {
         return true;
     }
     /* 169.254.0.0/16 link-local */
@@ -64,7 +64,7 @@ static bool ipv4_is_blocked(const uint8_t b[4])
     return false;
 }
 
-static bool ipv6_is_blocked(const uint8_t b[16])
+static bool ipv6_is_blocked(const uint8_t b[16], bool allow_lan)
 {
     /* :: unspecified */
     static const uint8_t unspec[16] = { 0 };
@@ -77,7 +77,7 @@ static bool ipv6_is_blocked(const uint8_t b[16])
         return true;
     }
     /* fc00::/7 unique local */
-    if ((b[0] & 0xfe) == 0xfc) {
+    if (!allow_lan && (b[0] & 0xfe) == 0xfc) {
         return true;
     }
     /* fe80::/10 link-local */
@@ -95,32 +95,32 @@ static bool ipv6_is_blocked(const uint8_t b[16])
     /* IPv4-mapped ::ffff:a.b.c.d — apply the same IPv4 rules */
     static const uint8_t v4mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
     if (memcmp(b, v4mapped, 12) == 0) {
-        return ipv4_is_blocked(b + 12);
+        return ipv4_is_blocked(b + 12, allow_lan);
     }
     /* NAT64 64:ff9b::/96 — apply the same IPv4 rules */
     static const uint8_t nat64[12] = { 0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0 };
     if (memcmp(b, nat64, 12) == 0) {
-        return ipv4_is_blocked(b + 12);
+        return ipv4_is_blocked(b + 12, allow_lan);
     }
     /* IPv4-compatible ::a.b.c.d (nonzero low 32 bits) */
     if (memcmp(b, unspec, 12) == 0) {
-        return ipv4_is_blocked(b + 12);
+        return ipv4_is_blocked(b + 12, allow_lan);
     }
     return false;
 }
 
-static bool addrinfo_blocked(const struct addrinfo *res)
+static bool addrinfo_blocked(const struct addrinfo *res, bool allow_lan)
 {
     for (const struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         if (ai->ai_family == AF_INET && ai->ai_addr) {
             const struct sockaddr_in *sa = (const struct sockaddr_in *)ai->ai_addr;
             const uint8_t *b = (const uint8_t *)&sa->sin_addr.s_addr;
-            if (ipv4_is_blocked(b)) {
+            if (ipv4_is_blocked(b, allow_lan)) {
                 return true;
             }
         } else if (ai->ai_family == AF_INET6 && ai->ai_addr) {
             const struct sockaddr_in6 *sa = (const struct sockaddr_in6 *)ai->ai_addr;
-            if (ipv6_is_blocked(sa->sin6_addr.s6_addr)) {
+            if (ipv6_is_blocked(sa->sin6_addr.s6_addr, allow_lan)) {
                 return true;
             }
         }
@@ -193,7 +193,7 @@ static bool url_extract_host(const char *url, char *host_out, size_t host_len)
     return true;
 }
 
-bool url_guard_allow(const char *url, char *err, int errLen)
+static bool url_guard_check(const char *url, bool allow_lan, char *err, int errLen)
 {
     if (!url || !url[0]) {
         set_err(err, errLen, "empty url");
@@ -222,12 +222,12 @@ bool url_guard_allow(const char *url, char *err, int errLen)
     {
         struct in_addr a4;
         if (inet_pton(AF_INET, host, &a4) == 1) {
-            if (ipv4_is_blocked((const uint8_t *)&a4.s_addr)) {
+            if (ipv4_is_blocked((const uint8_t *)&a4.s_addr, allow_lan)) {
                 set_err(err, errLen, "url host blocked");
-                ESP_LOGW(TAG, "blocked private/loopback IPv4 %s", host);
+                ESP_LOGW(TAG, "blocked IPv4 %s", host);
                 return false;
             }
-            return true; /* public literal — no DNS needed */
+            return true; /* allowed literal — no DNS needed */
         }
     }
 
@@ -235,34 +235,44 @@ bool url_guard_allow(const char *url, char *err, int errLen)
     {
         struct in6_addr a6;
         if (inet_pton(AF_INET6, host, &a6) == 1) {
-            if (ipv6_is_blocked(a6.s6_addr)) {
+            if (ipv6_is_blocked(a6.s6_addr, allow_lan)) {
                 set_err(err, errLen, "url host blocked");
-                ESP_LOGW(TAG, "blocked private/loopback IPv6 %s", host);
+                ESP_LOGW(TAG, "blocked IPv6 %s", host);
                 return false;
             }
             return true;
         }
     }
 
-    /* Hostname: best-effort DNS — reject if any answer is private. */
+    /* Hostname: best-effort DNS — reject if any answer is blocked. */
     struct addrinfo hints = { 0 };
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_family = AF_UNSPEC;
     struct addrinfo *res = NULL;
     int gai = getaddrinfo(host, NULL, &hints, &res);
     if (gai != 0 || !res) {
-        /* Fail closed: an unresolvable name must not skip the private-IP check
-         * (a later attacker-controlled answer could be RFC1918). */
+        /* Fail closed: an unresolvable name must not skip the address check
+         * (a later attacker-controlled answer could be loopback/link-local). */
         set_err(err, errLen, "url host unresolved");
         ESP_LOGW(TAG, "blocked hostname %s (getaddrinfo %d)", host, gai);
         return false;
     }
-    bool blocked = addrinfo_blocked(res);
+    bool blocked = addrinfo_blocked(res, allow_lan);
     freeaddrinfo(res);
     if (blocked) {
         set_err(err, errLen, "url host blocked");
-        ESP_LOGW(TAG, "blocked hostname %s (resolved private/loopback)", host);
+        ESP_LOGW(TAG, "blocked hostname %s (resolved blocked range)", host);
         return false;
     }
     return true;
+}
+
+bool url_guard_allow(const char *url, char *err, int errLen)
+{
+    return url_guard_check(url, false, err, errLen);
+}
+
+bool url_guard_allow_lan(const char *url, char *err, int errLen)
+{
+    return url_guard_check(url, true, err, errLen);
 }

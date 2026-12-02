@@ -156,15 +156,21 @@ void app_epd_mark_frame_capture(const char *source);
  * data (frees both). On failure the caller must not read *job: err_out
  * carries the reason and *job_released tells whether the job was already
  * freed by someone else (true) or is still the caller's to free (false). */
+#define EPD_PROXY_SEGS 3
+
 typedef struct {
     char url[512];
     uint8_t *data;
     size_t len;
+    uint8_t *segs[EPD_PROXY_SEGS];
+    size_t seg_len[EPD_PROXY_SEGS];
     char ctype[48];
     char err[48];
     volatile bool orphaned; /* HTTP waiter timed out — the job's runner frees it */
     volatile bool done;     /* runner finished (set under the hand-off lock) */
 } epd_proxy_job_t;
+
+void epd_proxy_job_free_bufs(epd_proxy_job_t *job);
 
 int app_epd_proxy_fetch(epd_proxy_job_t *job, int timeout_ms, char *err_out, size_t err_len,
                         bool *job_released);

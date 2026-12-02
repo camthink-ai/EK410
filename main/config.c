@@ -232,11 +232,15 @@ static bool s_mqtt_ca_loaded;
 
 static void mqtt_ca_load_from_nvs(void)
 {
+    /* Heap — do not put MQTT_CA_PEM_MAX (3 KB) on httpd / sys_evt stack. */
+    char *tmp = calloc(1, MQTT_CA_PEM_MAX);
+    if (!tmp) {
+        ESP_LOGW(TAG, "mqtt CA load skipped — OOM");
+        return;
+    }
     nvs_handle_t h;
-    char tmp[MQTT_CA_PEM_MAX];
-    tmp[0] = '\0';
     if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
-        size_t len = sizeof(tmp);
+        size_t len = MQTT_CA_PEM_MAX;
         nvs_get_str(h, "mqca", tmp, &len);
         nvs_close(h);
     }
@@ -246,6 +250,7 @@ static void mqtt_ca_load_from_nvs(void)
         s_mqtt_ca_loaded = true;
     }
     portEXIT_CRITICAL(&s_cfgMux);
+    free(tmp);
 }
 
 const char *cfg_mqtt_ca_pem(void)
