@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_log.h"
 #include "evtlog.h"
 #include "nvs_flash.h"
@@ -30,6 +32,8 @@
 
 static devInfo_t g_devInfo = {0};
 static factoryInfo_t g_factory = {0};
+static portMUX_TYPE s_cfgMux = portMUX_INITIALIZER_UNLOCKED;
+static volatile int s_powerModeCache = POWER_MODE_ALWAYS;
 
 static bool factory_field_ok(const char *s, size_t max_len)
 {
@@ -140,6 +144,9 @@ void config_open(void)
     strlcpy(g_devInfo.fwVersion, FW_VERSION, sizeof(g_devInfo.fwVersion));
     strlcpy(g_devInfo.panel, "EK410 7.09\" 1600x1200 6c", sizeof(g_devInfo.panel));
     ensure_device_identity();
+    powerAttr_t p;
+    cfg_get_power_attr(&p);
+    s_powerModeCache = p.mode;
 }
 
 bool config_has_wifi(void)
@@ -226,20 +233,27 @@ static bool s_mqtt_ca_loaded;
 static void mqtt_ca_load_from_nvs(void)
 {
     nvs_handle_t h;
-    s_mqtt_ca[0] = '\0';
-    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
-        s_mqtt_ca_loaded = true;
-        return;
+    char tmp[MQTT_CA_PEM_MAX];
+    tmp[0] = '\0';
+    if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
+        size_t len = sizeof(tmp);
+        nvs_get_str(h, "mqca", tmp, &len);
+        nvs_close(h);
     }
-    size_t len = sizeof(s_mqtt_ca);
-    nvs_get_str(h, "mqca", s_mqtt_ca, &len);
-    nvs_close(h);
-    s_mqtt_ca_loaded = true;
+    portENTER_CRITICAL(&s_cfgMux);
+    if (!s_mqtt_ca_loaded) {
+        strlcpy(s_mqtt_ca, tmp, sizeof(s_mqtt_ca));
+        s_mqtt_ca_loaded = true;
+    }
+    portEXIT_CRITICAL(&s_cfgMux);
 }
 
 const char *cfg_mqtt_ca_pem(void)
 {
-    if (!s_mqtt_ca_loaded) {
+    portENTER_CRITICAL(&s_cfgMux);
+    bool loaded = s_mqtt_ca_loaded;
+    portEXIT_CRITICAL(&s_cfgMux);
+    if (!loaded) {
         mqtt_ca_load_from_nvs();
     }
     return s_mqtt_ca;
@@ -247,7 +261,10 @@ const char *cfg_mqtt_ca_pem(void)
 
 esp_err_t cfg_set_mqtt_ca_pem(const char *pem)
 {
-    if (!s_mqtt_ca_loaded) {
+    portENTER_CRITICAL(&s_cfgMux);
+    bool loaded = s_mqtt_ca_loaded;
+    portEXIT_CRITICAL(&s_cfgMux);
+    if (!loaded) {
         mqtt_ca_load_from_nvs();
     }
     /* Heap — do not put MQTT_CA_PEM_MAX on the httpd / sys_evt stack. */
@@ -255,32 +272,34 @@ esp_err_t cfg_set_mqtt_ca_pem(const char *pem)
     if (!prev) {
         return ESP_ERR_NO_MEM;
     }
+    portENTER_CRITICAL(&s_cfgMux);
     strlcpy(prev, s_mqtt_ca, MQTT_CA_PEM_MAX);
+    portEXIT_CRITICAL(&s_cfgMux);
     if (!pem) {
         pem = "";
     }
-    strlcpy(s_mqtt_ca, pem, sizeof(s_mqtt_ca));
-    s_mqtt_ca_loaded = true;
 
     nvs_handle_t h;
     esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
     if (err != ESP_OK) {
-        strlcpy(s_mqtt_ca, prev, sizeof(s_mqtt_ca));
         free(prev);
         ESP_LOGE(TAG, "mqtt CA nvs_open: %s", esp_err_to_name(err));
         return err;
     }
-    err = nvs_set_str(h, "mqca", s_mqtt_ca);
+    err = nvs_set_str(h, "mqca", pem);
     if (err == ESP_OK) {
         err = nvs_commit(h);
     }
     nvs_close(h);
     if (err != ESP_OK) {
-        strlcpy(s_mqtt_ca, prev, sizeof(s_mqtt_ca));
         free(prev);
         ESP_LOGE(TAG, "mqtt CA persist failed: %s", esp_err_to_name(err));
         return err;
     }
+    portENTER_CRITICAL(&s_cfgMux);
+    strlcpy(s_mqtt_ca, pem, sizeof(s_mqtt_ca));
+    s_mqtt_ca_loaded = true;
+    portEXIT_CRITICAL(&s_cfgMux);
     free(prev);
     ESP_LOGI(TAG, "mqtt CA PEM saved (%u bytes)", (unsigned)strlen(s_mqtt_ca));
     return ESP_OK;
@@ -490,6 +509,11 @@ static int clamp_wake_sec(int sec)
     return sec;
 }
 
+int cfg_power_mode(void)
+{
+    return s_powerModeCache;
+}
+
 void cfg_get_power_attr(powerAttr_t *p)
 {
     nvs_handle_t h;
@@ -646,11 +670,15 @@ esp_err_t cfg_set_power_attr(const powerAttr_t *p)
         mode = POWER_MODE_ALWAYS;
     }
     int sleepMin = p->sleepMin < 0 ? 0 : p->sleepMin;
-    if (mode == POWER_MODE_CYCLE && sleepMin < 1) {
-        sleepMin = 60;
-    }
-    if (sleepMin > POWER_SLEEP_MIN_MAX) {
-        sleepMin = POWER_SLEEP_MIN_MAX;
+    if (mode == POWER_MODE_CYCLE) {
+        if (sleepMin < 1) {
+            sleepMin = 60;
+        }
+        if (sleepMin > POWER_SLEEP_MIN_MAX) {
+            sleepMin = POWER_SLEEP_MIN_MAX;
+        }
+    } else {
+        sleepMin = 0;
     }
     int wakeSec = clamp_wake_sec(p->wakeSec);
     int imageQuality =
@@ -692,6 +720,7 @@ esp_err_t cfg_set_power_attr(const powerAttr_t *p)
         ESP_LOGE(TAG, "power attr save failed: %s", esp_err_to_name(err));
         return err;
     }
+    s_powerModeCache = mode;
     ESP_LOGI(TAG, "power attr saved (mode=%s, sleep=%dmin, wake=%ds, img=%s, wakeUrl=%s)",
              power_mode_str(mode), sleepMin, wakeSec, img_quality_str(imageQuality),
              p->wakeUrl[0] ? p->wakeUrl : "-");
@@ -745,15 +774,25 @@ void cfg_softap_pending_set(bool on)
     nvs_close(h);
 }
 
+static int s_bleIdleSec;
+static bool s_bleIdleLoaded;
+
 int cfg_ble_idle_sec_get(void)
 {
+    portENTER_CRITICAL(&s_cfgMux);
+    if (s_bleIdleLoaded) {
+        int cached = s_bleIdleSec;
+        portEXIT_CRITICAL(&s_cfgMux);
+        return cached;
+    }
+    portEXIT_CRITICAL(&s_cfgMux);
+
     nvs_handle_t h;
     int32_t v = 0;
-    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
-        return 0;
+    if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_i32(h, "bleidle", &v);
+        nvs_close(h);
     }
-    nvs_get_i32(h, "bleidle", &v);
-    nvs_close(h);
     if (v < 0) {
         v = 0;
     }
@@ -761,20 +800,32 @@ int cfg_ble_idle_sec_get(void)
     if (v > 15 * 60) {
         v = 15 * 60;
     }
-    return (int)v;
+    portENTER_CRITICAL(&s_cfgMux);
+    if (!s_bleIdleLoaded) {
+        s_bleIdleSec = (int)v;
+        s_bleIdleLoaded = true;
+    }
+    int out = s_bleIdleSec;
+    portEXIT_CRITICAL(&s_cfgMux);
+    return out;
 }
 
 void cfg_ble_idle_sec_set(int sec)
 {
-    nvs_handle_t h;
-    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
-        return;
-    }
     if (sec < 0) {
         sec = 0;
     }
     if (sec > 15 * 60) {
         sec = 15 * 60;
+    }
+    portENTER_CRITICAL(&s_cfgMux);
+    s_bleIdleSec = sec;
+    s_bleIdleLoaded = true;
+    portEXIT_CRITICAL(&s_cfgMux);
+
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
+        return;
     }
     nvs_set_i32(h, "bleidle", sec);
     nvs_commit(h);
@@ -786,7 +837,9 @@ void cfg_get_factory_info(factoryInfo_t *out)
     if (!out) {
         return;
     }
+    portENTER_CRITICAL(&s_cfgMux);
     *out = g_factory;
+    portEXIT_CRITICAL(&s_cfgMux);
 }
 
 void cfg_factory_sn(char *out, size_t len)
@@ -794,12 +847,17 @@ void cfg_factory_sn(char *out, size_t len)
     if (!out || len == 0) {
         return;
     }
+    portENTER_CRITICAL(&s_cfgMux);
     strlcpy(out, g_factory.sn, len);
+    portEXIT_CRITICAL(&s_cfgMux);
 }
 
 bool cfg_factory_sn_present(void)
 {
-    return g_factory.sn[0] != '\0';
+    portENTER_CRITICAL(&s_cfgMux);
+    bool present = (g_factory.sn[0] != '\0');
+    portEXIT_CRITICAL(&s_cfgMux);
+    return present;
 }
 
 esp_err_t cfg_set_factory_info(const factoryInfo_t *in, bool overwrite)
@@ -873,6 +931,7 @@ esp_err_t cfg_set_factory_info(const factoryInfo_t *in, bool overwrite)
         ESP_LOGE(TAG, "factory info persist failed: %s", esp_err_to_name(err));
         return err;
     }
+    portENTER_CRITICAL(&s_cfgMux);
     if (in->sn[0]) {
         strlcpy(g_factory.sn, in->sn, sizeof(g_factory.sn));
     }
@@ -885,11 +944,13 @@ esp_err_t cfg_set_factory_info(const factoryInfo_t *in, bool overwrite)
     if (in->country[0]) {
         strlcpy(g_factory.country, in->country, sizeof(g_factory.country));
     }
+    factoryInfo_t log_copy = g_factory;
+    portEXIT_CRITICAL(&s_cfgMux);
     ESP_LOGI(TAG, "factory info saved sn=%s hwVer=%s hwModel=%s country=%s",
-             g_factory.sn[0] ? g_factory.sn : "-",
-             g_factory.hwVer[0] ? g_factory.hwVer : "-",
-             g_factory.hwModel[0] ? g_factory.hwModel : "-",
-             g_factory.country[0] ? g_factory.country : "-");
+             log_copy.sn[0] ? log_copy.sn : "-",
+             log_copy.hwVer[0] ? log_copy.hwVer : "-",
+             log_copy.hwModel[0] ? log_copy.hwModel : "-",
+             log_copy.country[0] ? log_copy.country : "-");
     return ESP_OK;
 }
 
@@ -947,6 +1008,13 @@ esp_err_t cfg_factory_reset(void)
         nvs_commit(h);
         nvs_close(h);
     }
+    portENTER_CRITICAL(&s_cfgMux);
+    s_mqtt_ca[0] = '\0';
+    s_mqtt_ca_loaded = true;
+    s_bleIdleSec = 0;
+    s_bleIdleLoaded = true;
+    portEXIT_CRITICAL(&s_cfgMux);
+    s_powerModeCache = POWER_MODE_ALWAYS;
     evtlog_clear();
     last_frame_clear();
     evtlog_event("BOOT", "factory reset (uid+factory SN preserved)");

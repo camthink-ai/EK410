@@ -37,21 +37,6 @@ static i2c_master_bus_handle_t s_i2c;
 static SemaphoreHandle_t s_lock;
 static bool s_ready;
 
-static esp_err_t locked_led_dim(aw9523b_pin_t pin, uint8_t dim)
-{
-    if (!s_ready) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (s_lock) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-    }
-    esp_err_t ret = aw9523b_set_led_brightness(pin, dim);
-    if (s_lock) {
-        xSemaphoreGive(s_lock);
-    }
-    return ret;
-}
-
 esp_err_t board_ioext_init(void)
 {
     if (s_ready) {
@@ -171,13 +156,18 @@ esp_err_t board_ioext_led_rgb(uint8_t r, uint8_t g, uint8_t b)
     uint8_t dg = (uint8_t)(((uint32_t)g * IOEXT_LED_DIM + 127) / 255);
     uint8_t db = (uint8_t)(((uint32_t)b * IOEXT_LED_DIM + 127) / 255);
 
-    esp_err_t ret = locked_led_dim(IOEXT_LED_R_PIN, dr);
-    if (ret != ESP_OK) {
-        return ret;
+    if (s_lock) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
     }
-    ret = locked_led_dim(IOEXT_LED_G_PIN, dg);
-    if (ret != ESP_OK) {
-        return ret;
+    esp_err_t ret = aw9523b_set_led_brightness(IOEXT_LED_R_PIN, dr);
+    if (ret == ESP_OK) {
+        ret = aw9523b_set_led_brightness(IOEXT_LED_G_PIN, dg);
     }
-    return locked_led_dim(IOEXT_LED_B_PIN, db);
+    if (ret == ESP_OK) {
+        ret = aw9523b_set_led_brightness(IOEXT_LED_B_PIN, db);
+    }
+    if (s_lock) {
+        xSemaphoreGive(s_lock);
+    }
+    return ret;
 }

@@ -109,6 +109,8 @@ unsigned char initialSpi(void)
 
     s_staging = heap_caps_malloc(STAGING_BUF_SIZE, MALLOC_CAP_DMA);
     if (!s_staging) {
+        spi_bus_remove_device(s_spi);
+        s_spi = NULL;
         return ERROR;
     }
     ESP_LOGI(TAG, "SPI2 ready 20 MHz (MOSI=%d MISO=%d SCLK=%d)", SPI_MOSI, SPI_MISO, SPI_CLK);
@@ -193,8 +195,8 @@ unsigned char spiTransmit(unsigned char commandBuf, const unsigned char *epdData
     if (dataLength == 0) {
         return spiTransmitCommand(commandBuf);
     }
-    if (dataLength + 1 > STAGING_BUF_SIZE) {
-        ESP_LOGE(TAG, "spiTransmit: %u bytes exceeds staging buffer", dataLength);
+    if (!s_staging || !epdData || dataLength >= STAGING_BUF_SIZE) {
+        ESP_LOGE(TAG, "spiTransmit: invalid arg or %u bytes exceeds staging buffer", dataLength);
         return ERROR;
     }
     s_staging[0] = commandBuf;
@@ -205,16 +207,18 @@ unsigned char spiTransmit(unsigned char commandBuf, const unsigned char *epdData
 unsigned char spiReceive(unsigned char commandBuf, unsigned char *dataBuffer, unsigned int dataLength)
 {
     /* Full-duplex like epd_13in3_e6_check_ic_status: TX [cmd][0..] RX, status in byte1+. */
-    static unsigned char buf[8] __attribute__((aligned(4)));
-    if (!s_staging || dataLength + 1 > sizeof(buf)) {
+    static unsigned char tx[8] __attribute__((aligned(4)));
+    static unsigned char rx[8] __attribute__((aligned(4)));
+    if (!s_staging || !dataBuffer || dataLength >= sizeof(tx)) {
         return ERROR;
     }
-    memset(buf, 0, sizeof(buf));
-    buf[0] = commandBuf;
-    if (spi_duplex(buf, buf, dataLength + 1) != ESP_OK) {
+    memset(tx, 0, sizeof(tx));
+    memset(rx, 0, sizeof(rx));
+    tx[0] = commandBuf;
+    if (spi_duplex(tx, rx, dataLength + 1) != ESP_OK) {
         return ERROR;
     }
-    memcpy(dataBuffer, buf + 1, dataLength);
+    memcpy(dataBuffer, rx + 1, dataLength);
     return DONE;
 }
 
@@ -222,7 +226,7 @@ unsigned char spiReceiveData(unsigned char *dataBuffer, unsigned int dataLength)
 {
     static unsigned char tx[8] __attribute__((aligned(4)));
     static unsigned char rx[8] __attribute__((aligned(4)));
-    if (dataLength > sizeof(rx)) {
+    if (!dataBuffer || dataLength > sizeof(rx)) {
         return ERROR;
     }
     memset(tx, 0xFF, dataLength);

@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
-#include "EPD709.h"
+#include "epd709.h"
 #include "pindefine.h"
 #include "comm.h"
 #include "status.h"
@@ -259,7 +259,7 @@ unsigned char checkDriverICStatus(void)
     return status;
 }
 
-int epdDisplay(void)
+int epdDisplayWithWork(void (*while_busy)(void *ctx), void *ctx)
 {
     int ok = 1;
 
@@ -270,22 +270,31 @@ int epdDisplay(void)
     }
     setPinCsAll(GPIO_HIGH);
 
-    setPinCsAll(GPIO_LOW);
-    delayms(30);
-    writeEpd(DRF, DRF_V, sizeof(DRF_V));
-    if (!waitBusyHigh(BUSY_REFRESH_TIMEOUT_MS)) {
-        ok = 0;
+    if (ok) {
+        setPinCsAll(GPIO_LOW);
+        delayms(30);
+        writeEpd(DRF, DRF_V, sizeof(DRF_V));
+        if (while_busy) {
+            /* Panel waveform runs ~38–44 s inside DRF; overlap Flash persist/preview
+             * work while the driver ICs are busy. */
+            delayms(50);
+            while_busy(ctx);
+        }
+        if (!waitBusyHigh(BUSY_REFRESH_TIMEOUT_MS)) {
+            ok = 0;
+        }
+        setPinCsAll(GPIO_HIGH);
     }
-    setPinCsAll(GPIO_HIGH);
 
     setPinCsAll(GPIO_LOW);
     writeEpd(POF, POF_V, sizeof(POF_V));
-    if (!waitBusyHigh(15000)) { /* POF can lag after a long refresh */
+    bool pof_ok = waitBusyHigh(15000); /* POF can lag after a long refresh */
+    if (!pof_ok) {
         ok = 0;
     }
     setPinCsAll(GPIO_HIGH);
-    /* Ensure BUSY is idle before the next frame writer starts. */
-    if (!waitBusyHigh(BUSY_TIMEOUT_MS)) {
+    /* Ensure BUSY is idle before the next frame writer starts (skip if POF already timed out). */
+    if (pof_ok && !waitBusyHigh(BUSY_TIMEOUT_MS)) {
         ok = 0;
     }
     delayms(80);
@@ -297,6 +306,11 @@ int epdDisplay(void)
     }
 #endif
     return ok;
+}
+
+int epdDisplay(void)
+{
+    return epdDisplayWithWork(NULL, NULL);
 }
 
 void executeTscCommand(void)

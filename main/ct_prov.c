@@ -14,6 +14,7 @@
 #include "evtlog.h"
 #include "esp_mac.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "cJSON.h"
 
 #include "sdkconfig.h"
@@ -30,7 +31,6 @@
 
 static SemaphoreHandle_t s_busy;
 
-static void ct_ble_close_task(void *arg);
 static bool schedule_ble_close(int delay_ms);
 
 static void softap_touch_safe(void)
@@ -215,6 +215,8 @@ static char *op_scan(int id, cJSON *req_data)
         offset = atoi(cursor + 1);
         if (offset < 0) {
             offset = 0;
+        } else if (offset > n) {
+            offset = n;
         }
     }
     int end = offset + SCAN_PAGE_SIZE;
@@ -353,60 +355,68 @@ static int apply_mqtt_section(cJSON *mqtt, char *err, size_t errlen)
         return -1;
     }
 
-    mqttAttr_t m;
-    cfg_get_mqtt_attr(&m);
+    mqttAttr_t *m = calloc(1, sizeof(*m));
+    if (!m) {
+        snprintf(err, errlen, "out of memory");
+        return -3;
+    }
+    cfg_get_mqtt_attr(m);
     /* Absent password keeps the stored secret only for the same account:
      * never send it to a different broker or username (same as setMqttParam).
-     * Decided before m is rewritten — this runs on the 4 KB BLE worker stack,
-     * so no second mqttAttr_t copy here. */
-    const bool new_account = strcmp(m.host, host->valuestring) != 0 ||
+     * Decided before m is rewritten — keep big structs off BLE/httpd stacks. */
+    const bool new_host = strcmp(m->host, host->valuestring) != 0;
+    const bool new_account = new_host ||
                              (cJSON_IsString(user) &&
-                              strcmp(m.username, user->valuestring) != 0);
-    strlcpy(m.host, host->valuestring, sizeof(m.host));
-    bool use_tls = cJSON_IsTrue(tls);
-    m.transport = use_tls ? MQTT_TRANSPORT_TLS : MQTT_TRANSPORT_TCP;
+                              strcmp(m->username, user->valuestring) != 0);
+    strlcpy(m->host, host->valuestring, sizeof(m->host));
+    if (cJSON_IsBool(tls)) {
+        m->transport = cJSON_IsTrue(tls) ? MQTT_TRANSPORT_TLS : MQTT_TRANSPORT_TCP;
+        m->tlsVerify = true; /* NeoLink tls flag selects transport; keep verify on */
+    }
     if (cJSON_IsNumber(port) && port->valueint > 0 && port->valueint < 65536) {
-        m.port = port->valueint;
+        m->port = port->valueint;
     } else {
-        m.port = mqtt_default_port(m.transport);
+        m->port = mqtt_default_port(m->transport);
     }
     if (cJSON_IsNumber(qos) && qos->valueint >= 0 && qos->valueint <= 2) {
-        m.qos = qos->valueint;
+        m->qos = qos->valueint;
     }
     if (cJSON_IsString(user)) {
-        strlcpy(m.username, user->valuestring, sizeof(m.username));
+        strlcpy(m->username, user->valuestring, sizeof(m->username));
+    } else if (new_host) {
+        m->username[0] = '\0';
     }
     if (cJSON_IsString(pass)) {
-        strlcpy(m.password, pass->valuestring, sizeof(m.password));
+        strlcpy(m->password, pass->valuestring, sizeof(m->password));
     } else if (new_account) {
-        m.password[0] = '\0';
+        m->password[0] = '\0';
     }
     {
         devInfo_t info;
         cfg_get_dev_info(&info);
-        snprintf(m.clientId, sizeof(m.clientId), "ek410-%s", info.deviceId);
-    }
-    if (cJSON_IsBool(tls)) {
-        m.tlsVerify = true; /* NeoLink tls flag selects transport; keep verify on */
+        snprintf(m->clientId, sizeof(m->clientId), "ek410-%s", info.deviceId);
     }
     /* Same order as enable:false — stop first, then persist, then start.
      * Busy stop keeps old broker in NVS and on the wire. */
-    const bool stopped = wifi_sta_is_connected();
+    const bool stopped = mqtt_is_started();
     if (stopped) {
         if (mqtt_stop_wait(4000) != 0) {
+            free(m);
             snprintf(err, errlen, "mqtt stop busy");
             return -4;
         }
     }
-    if (cfg_set_mqtt_attr(&m) != ESP_OK) {
-        if (stopped) {
+    if (cfg_set_mqtt_attr(m) != ESP_OK) {
+        free(m);
+        if (stopped && wifi_sta_is_connected()) {
             mqtt_restore_after_temp_stop(); /* prior NVS broker */
         }
         snprintf(err, errlen, "mqtt config save failed");
         return -3;
     }
+    free(m);
     mqtt_forget_error(); /* clear subscribe-refused latch from a prior ACL fail */
-    if (stopped) {
+    if (wifi_sta_is_connected()) {
         mqtt_restore_after_temp_stop();
     }
     return 0;
@@ -461,21 +471,21 @@ static char *op_config_set(int id, cJSON *req_data)
     bool mqtt_stored = false;
     if (mqtt) {
         int rc = apply_mqtt_section(mqtt, err, sizeof(err));
-        if (rc == -2) {
-            cJSON_Delete(stored);
-            return make_err(id, "config.set.result", "FIELD_NOT_SUPPORTED", err);
-        }
         if (rc != 0) {
             if (both && wifi_applied) {
                 ESP_LOGW(TAG, "mqtt failed after wifi — restoring previous wifi NVS");
                 (void)cfg_set_wifi_attr(&wifi_prev);
                 if (wifi_prev.ssid[0]) {
                     (void)wifi_sta_try_connect(wifi_prev.ssid, wifi_prev.password, 6000);
+                } else {
+                    wifi_sta_disconnect_and_clear();
                 }
             }
             cJSON_Delete(stored);
             const char *code = "INVALID_ARGUMENT";
-            if (rc == -4) {
+            if (rc == -2) {
+                code = "FIELD_NOT_SUPPORTED";
+            } else if (rc == -4) {
                 code = "RESOURCE_BUSY";
             } else if (rc == -3) {
                 code = "STORAGE_FAILED";
@@ -538,23 +548,40 @@ static char *op_config_get(int id, cJSON *req_data)
     return make_ok(id, "config.get.result", data);
 }
 
-static void ct_softap_close_task(void *arg)
+static esp_timer_handle_t s_closeTimer;
+
+static void ct_close_timer_cb(void *arg)
 {
-    (void)arg;
-    vTaskDelay(pdMS_TO_TICKS(600));
-    wifi_softap_close();
-    vTaskDelete(NULL);
+    bool is_ble = (arg != NULL);
+    if (is_ble) {
+        wifi_ble_prov_close_bg();
+    } else {
+        wifi_softap_close_bg();
+    }
 }
 
-static void ct_ble_close_task(void *arg)
+static bool schedule_prov_close(bool is_ble, int delay_ms)
 {
-    int delay_ms = arg ? (int)(intptr_t)arg : 600;
     if (delay_ms < 200) {
         delay_ms = 200;
     }
-    vTaskDelay(pdMS_TO_TICKS(delay_ms));
-    wifi_ble_prov_close();
-    vTaskDelete(NULL);
+    if (s_closeTimer) {
+        esp_timer_stop(s_closeTimer);
+        esp_timer_delete(s_closeTimer);
+        s_closeTimer = NULL;
+    }
+    const esp_timer_create_args_t args = {
+        .callback = ct_close_timer_cb,
+        .arg = is_ble ? (void *)(intptr_t)1 : NULL,
+        .name = "ct_close",
+    };
+    if (esp_timer_create(&args, &s_closeTimer) != ESP_OK) {
+        return false;
+    }
+    if (esp_timer_start_once(s_closeTimer, (uint64_t)delay_ms * 1000ULL) != ESP_OK) {
+        return false;
+    }
+    return true;
 }
 
 static bool schedule_ble_close(int delay_ms)
@@ -562,22 +589,19 @@ static bool schedule_ble_close(int delay_ms)
     if (!wifi_ble_prov_is_up()) {
         return false;
     }
-    void *arg = (void *)(intptr_t)delay_ms;
-    if (xTaskCreate(ct_ble_close_task, "ct_ble_off", 4096, arg, 5, NULL) != pdPASS) {
-        return false;
-    }
-    return true;
+    return schedule_prov_close(true, delay_ms);
 }
 
 static char *op_session_close(int id)
 {
-    /* Ack first; tear down SoftAP or BLE window after the response is out. */
+    /* Ack first; tear down SoftAP or BLE window via static wifi_bg worker
+     * (no ephemeral task stacks fragmenting internal RAM). */
     if (wifi_ble_prov_is_up()) {
         if (!schedule_ble_close(600)) {
             wifi_ble_prov_close_bg();
         }
     } else if (wifi_softap_is_up()) {
-        if (xTaskCreate(ct_softap_close_task, "ct_ap_off", 3072, NULL, 5, NULL) != pdPASS) {
+        if (!schedule_prov_close(false, 600)) {
             wifi_softap_close_bg();
         }
     }

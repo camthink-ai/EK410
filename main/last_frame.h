@@ -115,6 +115,7 @@ int last_frame_read(uint8_t *out, size_t out_len);
  */
 typedef int (*last_frame_write_fn)(const uint8_t *data, size_t len, void *ctx);
 int last_frame_stream(last_frame_write_fn write_fn, void *ctx);
+int last_frame_stream_wait(last_frame_write_fn write_fn, void *ctx, int timeout_ms);
 
 #ifdef __cplusplus
 }

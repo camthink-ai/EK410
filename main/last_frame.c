@@ -59,6 +59,7 @@ static bool s_meta_valid;
 static last_frame_meta_t s_meta;
 /* Bumped under s_stream_mu by last_frame_clear(); commit aborts if epoch moved. */
 static uint32_t s_flash_epoch;
+static portMUX_TYPE s_metaMux = portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t s_stream_mu;
 static SemaphoreHandle_t s_preview_mu;
 static char *s_preview_b64;
@@ -151,7 +152,7 @@ void last_frame_preview_drop(void)
 }
 
 /** Build ≤200KB 8-bit paletted BMP + base64 from native last-frame buffer. */
-static void preview_rebuild_from_native(const uint8_t *frame)
+static void preview_rebuild_from_native(const uint8_t *frame, uint32_t expected_epoch)
 {
     preview_lock();
     preview_clear_unlocked();
@@ -249,6 +250,14 @@ static void preview_rebuild_from_native(const uint8_t *frame)
     b64[written] = '\0';
     free(bmp);
     preview_lock();
+    portENTER_CRITICAL(&s_metaMux);
+    bool stale = (expected_epoch != s_flash_epoch);
+    portEXIT_CRITICAL(&s_metaMux);
+    if (stale) {
+        free(b64);
+        preview_unlock();
+        return;
+    }
     preview_clear_unlocked();
     s_preview_b64 = b64;
     s_preview_w = PREVIEW_W;
@@ -272,19 +281,42 @@ static int ensure_cap_buf(void)
 
 static void preview_rebuild_from_flash(void)
 {
-    if (!s_part || !s_meta.present) {
+    if (!s_part) {
+        last_frame_preview_drop();
+        return;
+    }
+    if (s_stream_mu) {
+        xSemaphoreTake(s_stream_mu, portMAX_DELAY);
+    }
+    portENTER_CRITICAL(&s_metaMux);
+    bool present = s_meta.present;
+    uint32_t epoch = s_flash_epoch;
+    portEXIT_CRITICAL(&s_metaMux);
+    if (!present) {
+        if (s_stream_mu) {
+            xSemaphoreGive(s_stream_mu);
+        }
         last_frame_preview_drop();
         return;
     }
     if (ensure_cap_buf() != 0) {
+        if (s_stream_mu) {
+            xSemaphoreGive(s_stream_mu);
+        }
         ESP_LOGW(TAG, "preview: no buffer");
         return;
     }
     if (esp_partition_read(s_part, HDR_SIZE, s_cap, LAST_FRAME_BYTES) != ESP_OK) {
+        if (s_stream_mu) {
+            xSemaphoreGive(s_stream_mu);
+        }
         ESP_LOGW(TAG, "preview: flash read fail");
         return;
     }
-    preview_rebuild_from_native(s_cap);
+    if (s_stream_mu) {
+        xSemaphoreGive(s_stream_mu);
+    }
+    preview_rebuild_from_native(s_cap, epoch);
 }
 
 void last_frame_preview_restore(void)
@@ -376,6 +408,23 @@ void last_frame_init(void)
         ESP_LOGI(TAG, "no valid last frame on flash");
         return;
     }
+    /* Torn header write can leave source/pad un-terminated 0xFF bytes. */
+    hdr.source[LAST_FRAME_SOURCE_MAX - 1] = '\0';
+    if (ensure_cap_buf() != 0) {
+        ESP_LOGW(TAG, "init: capture buffer OOM");
+        return;
+    }
+    if (esp_partition_read(s_part, HDR_SIZE, s_cap, LAST_FRAME_BYTES) != ESP_OK) {
+        ESP_LOGW(TAG, "init: flash read fail");
+        return;
+    }
+    uint32_t crc = crc_frame(s_cap, LAST_FRAME_BYTES);
+    if (crc != hdr.crc32) {
+        ESP_LOGW(TAG, "init: last frame crc mismatch 0x%08lx vs 0x%08lx — ignored",
+                 (unsigned long)crc, (unsigned long)hdr.crc32);
+        return;
+    }
+    portENTER_CRITICAL(&s_metaMux);
     s_seq = hdr.seq;
     s_meta.present = true;
     s_meta.seq = hdr.seq;
@@ -383,13 +432,62 @@ void last_frame_init(void)
     s_meta.saved_us = hdr.saved_us;
     strlcpy(s_meta.source, hdr.source, sizeof(s_meta.source));
     s_meta_valid = true;
+    uint32_t epoch = s_flash_epoch;
+    portEXIT_CRITICAL(&s_metaMux);
     ESP_LOGI(TAG, "last frame present seq=%u src=%s", (unsigned)s_seq,
              s_meta.source[0] ? s_meta.source : "-");
-    preview_rebuild_from_flash();
+    preview_rebuild_from_native(s_cap, epoch);
     /* Lean telemetry only attaches preview when s_previewDue is set. Arm once
      * after boot so the first heartbeat can show the restored frame; later
      * uploads call mqtt_note_frame_changed() themselves. */
     mqtt_note_frame_changed();
+}
+
+#define LAST_FRAME_ERASE_STEP 65536u
+#define LAST_FRAME_WRITE_STEP 32768u
+
+/* Erase/write the 1 MB partition in bounded slices so single-core Wi-Fi /
+ * lwIP tasks can service beacons and TCP ACKs without reason=200 timeouts. */
+static esp_err_t partition_erase_chunked(const esp_partition_t *part, size_t off, size_t len)
+{
+    size_t done = 0;
+    while (done < len) {
+        size_t chunk = len - done;
+        if (chunk > LAST_FRAME_ERASE_STEP) {
+            chunk = LAST_FRAME_ERASE_STEP;
+        }
+        esp_err_t e = esp_partition_erase_range(part, off + done, chunk);
+        if (e != ESP_OK) {
+            return e;
+        }
+        done += chunk;
+        if (done < len) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
+    return ESP_OK;
+}
+
+static esp_err_t partition_write_chunked(const esp_partition_t *part, size_t off,
+                                         const void *src, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)src;
+    size_t done = 0;
+    while (done < len) {
+        size_t chunk = len - done;
+        if (chunk > LAST_FRAME_WRITE_STEP) {
+            chunk = LAST_FRAME_WRITE_STEP;
+        }
+        esp_err_t e = esp_partition_write(part, off + done, p + done, chunk);
+        if (e != ESP_OK) {
+            return e;
+        }
+        done += chunk;
+        if (done < len) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+    return ESP_OK;
 }
 
 void last_frame_clear(void)
@@ -400,16 +498,18 @@ void last_frame_clear(void)
         xSemaphoreTake(s_stream_mu, portMAX_DELAY);
     }
 
+    portENTER_CRITICAL(&s_metaMux);
     s_flash_epoch++;
     s_capturing = false;
     s_cap_off = 0;
     s_meta_valid = false;
     memset(&s_meta, 0, sizeof(s_meta));
     s_seq = 0;
+    portEXIT_CRITICAL(&s_metaMux);
     last_frame_preview_drop();
 
     if (s_part) {
-        esp_err_t e = esp_partition_erase_range(s_part, 0, s_part->size);
+        esp_err_t e = partition_erase_chunked(s_part, 0, s_part->size);
         if (e != ESP_OK) {
             /* Full erase failed: at least wipe the header sector so magic is gone. */
             ESP_LOGW(TAG, "clear erase fail %s — try header sector", esp_err_to_name(e));
@@ -497,7 +597,9 @@ static int commit_frame(void)
     hdr.crc32 = crc_frame(s_cap, LAST_FRAME_BYTES);
     /* Snapshot before the lock: if clear() bumps the epoch while we wait, abort
      * instead of resurrecting a frame after factory reset. */
+    portENTER_CRITICAL(&s_metaMux);
     const uint32_t epoch = s_flash_epoch;
+    portEXIT_CRITICAL(&s_metaMux);
     /* Hold s_stream_mu for the whole erase/write so SoftAP stream cannot race
      * a half-erased partition (and must not clear s_meta on a false CRC). */
     if (!s_stream_mu || xSemaphoreTake(s_stream_mu, portMAX_DELAY) != pdTRUE) {
@@ -517,8 +619,10 @@ static int commit_frame(void)
         xSemaphoreGive(s_stream_mu);
         ESP_LOGI(TAG, "last frame unchanged (crc=0x%08lx) — flash write skipped",
                  (unsigned long)hdr.crc32);
-        preview_rebuild_from_native(s_cap);
-        mqtt_note_frame_changed();
+        preview_rebuild_from_native(s_cap, epoch);
+        if (epoch == s_flash_epoch) {
+            mqtt_note_frame_changed();
+        }
         last_frame_capture_abort();
         return 0;
     }
@@ -528,34 +632,44 @@ static int commit_frame(void)
 
     /* Erase → body → header last. Power loss mid-body leaves no valid magic
      * hdr (or stale erased flash), so boot will not replay a truncated frame. */
-    esp_err_t e = esp_partition_erase_range(s_part, 0, s_part->size);
+    esp_err_t e = partition_erase_chunked(s_part, 0, s_part->size);
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "erase fail %s", esp_err_to_name(e));
+        portENTER_CRITICAL(&s_metaMux);
         s_meta_valid = false;
         s_meta.present = false;
+        portEXIT_CRITICAL(&s_metaMux);
         xSemaphoreGive(s_stream_mu);
+        last_frame_preview_drop();
         last_frame_capture_abort();
         return -1;
     }
-    e = esp_partition_write(s_part, HDR_SIZE, s_cap, LAST_FRAME_BYTES);
+    e = partition_write_chunked(s_part, HDR_SIZE, s_cap, LAST_FRAME_BYTES);
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "frame write fail %s", esp_err_to_name(e));
+        portENTER_CRITICAL(&s_metaMux);
         s_meta_valid = false;
         s_meta.present = false;
+        portEXIT_CRITICAL(&s_metaMux);
         xSemaphoreGive(s_stream_mu);
+        last_frame_preview_drop();
         last_frame_capture_abort();
         return -1;
     }
     e = esp_partition_write(s_part, 0, &hdr, sizeof(hdr));
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "hdr write fail %s", esp_err_to_name(e));
+        portENTER_CRITICAL(&s_metaMux);
         s_meta_valid = false;
         s_meta.present = false;
+        portEXIT_CRITICAL(&s_metaMux);
         xSemaphoreGive(s_stream_mu);
+        last_frame_preview_drop();
         last_frame_capture_abort();
         return -1;
     }
 
+    portENTER_CRITICAL(&s_metaMux);
     s_seq = hdr.seq;
     s_meta.present = true;
     s_meta.seq = hdr.seq;
@@ -563,12 +677,15 @@ static int commit_frame(void)
     s_meta.saved_us = hdr.saved_us;
     strlcpy(s_meta.source, hdr.source, sizeof(s_meta.source));
     s_meta_valid = true;
+    portEXIT_CRITICAL(&s_metaMux);
     xSemaphoreGive(s_stream_mu);
 
     ESP_LOGI(TAG, "saved last frame seq=%u src=%s crc=0x%08lx",
              (unsigned)s_seq, s_meta.source, (unsigned long)s_meta.crc32);
-    preview_rebuild_from_native(s_cap);
-    mqtt_note_frame_changed();
+    preview_rebuild_from_native(s_cap, epoch);
+    if (epoch == s_flash_epoch) {
+        mqtt_note_frame_changed();
+    }
     last_frame_capture_abort();
     return 0;
 }
@@ -604,11 +721,13 @@ int last_frame_get_meta(last_frame_meta_t *out)
     memset(out, 0, sizeof(*out));
     /* Do not call last_frame_init() here — that reallocates the MQTT preview.
      * Meta is loaded once at boot (or updated by commit / clear). */
-    if (!s_meta_valid) {
-        return -1;
+    portENTER_CRITICAL(&s_metaMux);
+    bool valid = s_meta_valid;
+    if (valid) {
+        *out = s_meta;
     }
-    *out = s_meta;
-    return 0;
+    portEXIT_CRITICAL(&s_metaMux);
+    return valid ? 0 : -1;
 }
 
 int last_frame_read(uint8_t *out, size_t out_len)
@@ -616,33 +735,42 @@ int last_frame_read(uint8_t *out, size_t out_len)
     if (!s_part || !out || out_len < LAST_FRAME_BYTES) {
         return -1;
     }
+    if (s_stream_mu) {
+        xSemaphoreTake(s_stream_mu, portMAX_DELAY);
+    }
+    int rc = -1;
     last_frame_hdr_t hdr;
     if (esp_partition_read(s_part, 0, &hdr, sizeof(hdr)) != ESP_OK) {
-        return -1;
+        goto out;
     }
     if (memcmp(hdr.magic, HDR_MAGIC, 4) != 0 || hdr.ver != HDR_VER ||
         hdr.frame_bytes != LAST_FRAME_BYTES) {
-        return -1;
+        goto out;
     }
     if (esp_partition_read(s_part, HDR_SIZE, out, LAST_FRAME_BYTES) != ESP_OK) {
-        return -1;
+        goto out;
     }
     uint32_t crc = crc_frame(out, LAST_FRAME_BYTES);
     if (crc != hdr.crc32) {
         ESP_LOGW(TAG, "crc mismatch 0x%08lx vs 0x%08lx",
                  (unsigned long)crc, (unsigned long)hdr.crc32);
-        return -1;
+        goto out;
     }
-    return 0;
+    rc = 0;
+out:
+    if (s_stream_mu) {
+        xSemaphoreGive(s_stream_mu);
+    }
+    return rc;
 }
 
-int last_frame_stream(last_frame_write_fn write_fn, void *ctx)
+int last_frame_stream_wait(last_frame_write_fn write_fn, void *ctx, int timeout_ms)
 {
     if (!s_part || !write_fn || !s_stream_mu) {
         return -1;
     }
-    /* Non-blocking: concurrent SoftAP fetches must not pile up on one worker. */
-    if (xSemaphoreTake(s_stream_mu, 0) != pdTRUE) {
+    TickType_t ticks = (timeout_ms > 0) ? pdMS_TO_TICKS(timeout_ms) : 0;
+    if (xSemaphoreTake(s_stream_mu, ticks) != pdTRUE) {
         return -2;
     }
 
@@ -724,4 +852,9 @@ int last_frame_stream(last_frame_write_fn write_fn, void *ctx)
 out:
     xSemaphoreGive(s_stream_mu);
     return rc;
+}
+
+int last_frame_stream(last_frame_write_fn write_fn, void *ctx)
+{
+    return last_frame_stream_wait(write_fn, ctx, 0);
 }

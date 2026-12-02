@@ -100,6 +100,8 @@ __EPD709_EXTERN__ void writeEpdCommand(unsigned char epdCommand);
 __EPD709_EXTERN__ void writeEpdData(const unsigned char *epdData, unsigned int epdDataLength);
 /* Full PON→DRF→POF. Returns 1 on success, 0 if any BUSY wait timed out. */
 __EPD709_EXTERN__ int epdDisplay(void);
+/* Same as epdDisplay(), running while_busy(ctx) concurrently inside the DRF busy wait. */
+__EPD709_EXTERN__ int epdDisplayWithWork(void (*while_busy)(void *ctx), void *ctx);
 __EPD709_EXTERN__ unsigned char checkDriverICStatus(void);
 __EPD709_EXTERN__ char partialWindowUpdateWithImageData(unsigned char csx, unsigned char const *imageData, unsigned long dataSize, unsigned int xStart, unsigned int yStart, unsigned int xPixel, unsigned int yLine, unsigned char displayEnable);
 __EPD709_EXTERN__ char partialWindowUpdateWithoutImageData(unsigned char csx, unsigned int xStart, unsigned int yStart, unsigned int xPixel, unsigned int yLine, unsigned char epdDisplayEnable);

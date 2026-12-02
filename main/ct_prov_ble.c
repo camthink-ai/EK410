@@ -43,27 +43,32 @@ static const ble_uuid128_t UUID_META =
     BLE_UUID128_INIT(0x00, 0x01, 0x7E, 0x0B, 0x4C, 0x2A, 0x6D, 0x8F,
                      0x5B, 0x4B, 0x5B, 0x9D, 0x04, 0x00, 0x1E, 0x7B);
 
-#define CT_BLE_MAX_FRAMES 64
 #define CT_BLE_RX_MAX     (CT_FRAG_MAX_LOGICAL + 8)
 
 typedef struct {
     uint16_t conn;
+    ble_addr_t peer_addr;
+    bool has_peer;
     uint8_t message_id;
     char *json;
     size_t json_len;
     bool ready_response; /* true = json is already a response; just indicate */
 } ct_ble_job_t;
 
-static bool s_want_up;
+static volatile bool s_want_up;
 static bool s_started;
 static bool s_synced;
 static uint8_t s_own_addr_type;
 static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
+static ble_addr_t s_peer_addr;
+static bool s_have_peer;
+static bool s_enc_ok;
 static uint16_t s_mtu = 23;
 static uint16_t s_c2d_handle;
 static uint16_t s_d2c_handle;
 static uint16_t s_meta_handle;
 static bool s_d2c_indicate;
+static int s_ind_status;
 
 static char s_name[20];
 static uint8_t s_meta[20];
@@ -73,6 +78,8 @@ static ct_frag_assembler_t s_rx;
 static QueueHandle_t s_job_q;
 static SemaphoreHandle_t s_ind_done;
 static volatile TaskHandle_t s_worker;   /* NULLed by the worker as it ends */
+static bool s_worker_starting;
+static portMUX_TYPE s_workerMux = portMUX_INITIALIZER_UNLOCKED;
 
 void ble_store_config_init(void);
 
@@ -157,7 +164,7 @@ static void advertise(void)
 
 static int send_indicate(uint16_t conn, const uint8_t *data, size_t len)
 {
-    if (!s_d2c_indicate || conn == BLE_HS_CONN_HANDLE_NONE) {
+    if (!s_d2c_indicate || !s_enc_ok || conn == BLE_HS_CONN_HANDLE_NONE) {
         return BLE_HS_ENOTCONN;
     }
     struct os_mbuf *om = ble_hs_mbuf_from_flat(data, len);
@@ -167,6 +174,7 @@ static int send_indicate(uint16_t conn, const uint8_t *data, size_t len)
     if (s_ind_done) {
         xSemaphoreTake(s_ind_done, 0); /* clear stale */
     }
+    s_ind_status = 0;
     int rc = ble_gatts_indicate_custom(conn, s_d2c_handle, om);
     if (rc != 0) {
         /* Indicate never started — unblock any waiter that might race. */
@@ -180,6 +188,9 @@ static int send_indicate(uint16_t conn, const uint8_t *data, size_t len)
             ESP_LOGW(TAG, "indicate confirm timeout");
             return BLE_HS_ETIMEOUT;
         }
+        if (s_ind_status != 0) {
+            return s_ind_status;
+        }
     }
     return 0;
 }
@@ -190,16 +201,16 @@ static void worker_task(void *arg)
     for (;;) {
         ct_ble_job_t job;
         /* Waits at most half a second at a time, and ends once provisioning
-         * is over — after the job it may be running. Until 1.3.11 it blocked
-         * here for the rest of the boot: NimBLE was torn down on exit and
-         * this task stayed, its 4 KB of internal RAM in the middle of what
-         * should have been the largest free block. Every unit that had been
-         * in BLE provisioning once then ran with 8704 bytes there instead of
-         * 12288 — 512 above what MQTT needs. */
+         * is over — after the job it may be running. */
         if (xQueueReceive(s_job_q, &job, pdMS_TO_TICKS(500)) != pdTRUE) {
-            if (!s_want_up && uxQueueMessagesWaiting(s_job_q) == 0) {
-                break;
+            portENTER_CRITICAL(&s_workerMux);
+            if (!s_want_up && uxQueueMessagesWaiting(s_job_q) == 0 && !s_worker_starting) {
+                s_worker = NULL;
+                portEXIT_CRITICAL(&s_workerMux);
+                vTaskDelete(NULL);
+                return;
             }
+            portEXIT_CRITICAL(&s_workerMux);
             continue;
         }
         wifi_ble_prov_touch();
@@ -215,20 +226,20 @@ static void worker_task(void *arg)
             job.json = NULL;
         }
 
-        /* Wi-Fi Rescan can drop the phone link; wait briefly for reconnect
-         * before discarding the scan/config response. */
-        uint16_t conn = job.conn;
-        if (conn != BLE_HS_CONN_HANDLE_NONE && s_conn == BLE_HS_CONN_HANDLE_NONE) {
-            for (int i = 0; i < 25 && s_conn == BLE_HS_CONN_HANDLE_NONE; i++) {
-                vTaskDelay(pdMS_TO_TICKS(40));
-            }
-            if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
-                conn = s_conn;
-                ESP_LOGI(TAG, "GATT rebind after radio op — deliver on handle=%u", conn);
-            }
+        /* Wi-Fi Rescan can drop the phone link; wait briefly for the same peer
+         * to reconnect, pair (encrypt), and re-subscribe D2C indications. */
+        for (int i = 0;
+             i < 50 && s_want_up &&
+             (s_conn == BLE_HS_CONN_HANDLE_NONE || !s_d2c_indicate || !s_enc_ok);
+             i++) {
+            vTaskDelay(pdMS_TO_TICKS(40));
         }
-        if (conn == BLE_HS_CONN_HANDLE_NONE || conn != s_conn) {
-            ESP_LOGW(TAG, "drop response — no GATT peer after radio op");
+        uint16_t conn = s_conn;
+        bool same_peer = !job.has_peer ||
+                         (s_have_peer && memcmp(&s_peer_addr, &job.peer_addr, sizeof(ble_addr_t)) == 0);
+        if (!s_want_up || conn == BLE_HS_CONN_HANDLE_NONE || !s_d2c_indicate ||
+            !s_enc_ok || !same_peer) {
+            ESP_LOGW(TAG, "drop response — peer unavailable/unencrypted/changed");
             free(resp);
             continue;
         }
@@ -245,40 +256,49 @@ static void worker_task(void *arg)
         }
 
         uint8_t kind = job.ready_response ? CT_FRAG_KIND_PROTO_ERR : CT_FRAG_KIND_RESPONSE;
-        uint8_t *frames[CT_BLE_MAX_FRAMES];
-        size_t lens[CT_BLE_MAX_FRAMES];
-        int n = ct_frag_slice((int)s_mtu, kind, job.message_id,
-                              out, out_len, frames, lens, CT_BLE_MAX_FRAMES);
-        free(resp);
-        if (n < 0) {
-            ESP_LOGE(TAG, "slice failed mtu=%u len=%u", (unsigned)s_mtu, (unsigned)out_len);
+        int mtu = (int)s_mtu;
+        int n = ct_frag_frame_count(mtu, out_len);
+        if (n < 1) {
+            ESP_LOGE(TAG, "frame count failed mtu=%d len=%u", mtu, (unsigned)out_len);
+            free(resp);
+            continue;
+        }
+        int att_mtu = mtu > 23 ? mtu : 23;
+        size_t fcap = CT_FRAG_HDR_SIZE + (size_t)(att_mtu - 3 - CT_FRAG_HDR_SIZE);
+        uint8_t *fbuf = malloc(fcap);
+        if (!fbuf) {
+            ESP_LOGE(TAG, "frame buf OOM (%u)", (unsigned)fcap);
+            free(resp);
             continue;
         }
         for (int i = 0; i < n; i++) {
-            if (s_conn != conn) {
-                for (int j = i; j < n; j++) {
-                    free(frames[j]);
-                }
+            if (!s_want_up || s_conn != conn) {
                 break;
             }
-            int rc = send_indicate(conn, frames[i], lens[i]);
-            free(frames[i]);
+            int flen = ct_frag_build_frame(mtu, kind, job.message_id, out, out_len,
+                                           i, n, fbuf, fcap);
+            if (flen < 0) {
+                ESP_LOGE(TAG, "build frame[%d/%d] fail", i, n);
+                break;
+            }
+            int rc = send_indicate(conn, fbuf, (size_t)flen);
             if (rc != 0) {
                 ESP_LOGW(TAG, "indicate[%d/%d] rc=%d", i, n, rc);
-                for (int j = i + 1; j < n; j++) {
-                    free(frames[j]);
-                }
                 break;
             }
         }
-        /* A job that arrived while provisioning was ending is still answered
-         * (or dropped: the peer is gone); then the queue is empty. */
-        if (!s_want_up && uxQueueMessagesWaiting(s_job_q) == 0) {
-            break;
+        free(fbuf);
+        free(resp);
+
+        portENTER_CRITICAL(&s_workerMux);
+        if (!s_want_up && uxQueueMessagesWaiting(s_job_q) == 0 && !s_worker_starting) {
+            s_worker = NULL;
+            portEXIT_CRITICAL(&s_workerMux);
+            vTaskDelete(NULL);
+            return;
         }
+        portEXIT_CRITICAL(&s_workerMux);
     }
-    s_worker = NULL;    /* before the delete: the idle task frees the stack */
-    vTaskDelete(NULL);
 }
 
 static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
@@ -327,6 +347,8 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
                     }
                     ct_ble_job_t job = {
                         .conn = conn_handle,
+                        .peer_addr = s_peer_addr,
+                        .has_peer = s_have_peer,
                         .message_id = mid,
                         .json = ej,
                         .json_len = strlen(ej),
@@ -334,6 +356,8 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
                     };
                     if (xQueueSend(s_job_q, &job, 0) != pdTRUE) {
                         free(ej);
+                    } else {
+                        (void)ct_prov_ble_start_worker();
                     }
                 }
             }
@@ -350,13 +374,15 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
             s_rx.packet.bytes = NULL;
             return BLE_ATT_ERR_INSUFFICIENT_RES;
         }
-        if (!s_worker && ct_prov_ble_start_worker() != ESP_OK) {
+        if (ct_prov_ble_start_worker() != ESP_OK) {
             free(s_rx.packet.bytes);
             s_rx.packet.bytes = NULL;
             return BLE_ATT_ERR_INSUFFICIENT_RES;
         }
         ct_ble_job_t job = {
             .conn = conn_handle,
+            .peer_addr = s_peer_addr,
+            .has_peer = s_have_peer,
             .message_id = s_rx.packet.message_id,
             .json = (char *)s_rx.packet.bytes,
             .json_len = s_rx.packet.len,
@@ -368,6 +394,7 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
             free(job.json);
             return BLE_ATT_ERR_INSUFFICIENT_RES;
         }
+        (void)ct_prov_ble_start_worker();
         return 0;
     }
     return BLE_ATT_ERR_UNLIKELY;
@@ -414,6 +441,15 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             ct_frag_assembler_reset(&s_rx);
             ct_frag_assembler_set_mtu(&s_rx, 23);
             s_d2c_indicate = false;
+            s_enc_ok = false;
+            struct ble_gap_conn_desc desc;
+            if (ble_gap_conn_find(s_conn, &desc) == 0) {
+                s_peer_addr = desc.peer_id_addr;
+                s_have_peer = true;
+                s_enc_ok = (desc.sec_state.encrypted != 0);
+            } else {
+                s_have_peer = false;
+            }
             wifi_ble_prov_touch();
             ESP_LOGI(TAG, "connected handle=%u", s_conn);
             ble_gap_security_initiate(s_conn);
@@ -427,6 +463,8 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         ESP_LOGI(TAG, "disconnect reason=%d", event->disconnect.reason);
         s_conn = BLE_HS_CONN_HANDLE_NONE;
         s_d2c_indicate = false;
+        s_enc_ok = false;
+        s_have_peer = false;
         s_mtu = 23;
         ct_frag_assembler_reset(&s_rx);
         if (s_want_up) {
@@ -450,20 +488,32 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_NOTIFY_TX:
         if (event->notify_tx.indication && s_ind_done) {
             if (event->notify_tx.status == BLE_HS_EDONE) {
+                s_ind_status = 0;
                 xSemaphoreGive(s_ind_done);
             } else if (event->notify_tx.status != 0) {
                 /* Send failure — unblock the indicate waiter. */
                 ESP_LOGW(TAG, "indicate tx fail status=%d",
                          event->notify_tx.status);
+                s_ind_status = event->notify_tx.status;
                 xSemaphoreGive(s_ind_done);
             }
             /* status == 0: still in flight; wait for EDONE or error */
         }
         return 0;
 
-    case BLE_GAP_EVENT_ENC_CHANGE:
-        ESP_LOGI(TAG, "enc_change status=%d", event->enc_change.status);
+    case BLE_GAP_EVENT_ENC_CHANGE: {
+        struct ble_gap_conn_desc desc;
+        if (event->enc_change.status == 0 &&
+            ble_gap_conn_find(event->enc_change.conn_handle, &desc) == 0) {
+            s_peer_addr = desc.peer_id_addr;
+            s_have_peer = true;
+            s_enc_ok = (desc.sec_state.encrypted != 0);
+        } else {
+            s_enc_ok = false;
+        }
+        ESP_LOGI(TAG, "enc_change status=%d enc=%d", event->enc_change.status, (int)s_enc_ok);
         return 0;
+    }
 
     case BLE_GAP_EVENT_REPEAT_PAIRING: {
         struct ble_gap_conn_desc desc;
@@ -594,18 +644,29 @@ esp_err_t ct_prov_ble_start_worker(void)
     if (!s_started) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (s_worker) {
+    portENTER_CRITICAL(&s_workerMux);
+    if (s_worker || s_worker_starting) {
+        portEXIT_CRITICAL(&s_workerMux);
         return ESP_OK;
     }
+    s_worker_starting = true;
+    portEXIT_CRITICAL(&s_workerMux);
+
     /* 4K is enough for CT-Prov JSON; keep lean for post-NimBLE heap. */
     TaskHandle_t created = NULL;
     if (xTaskCreate(worker_task, "ct_ble", 4096, NULL, 5, &created) != pdPASS) {
+        portENTER_CRITICAL(&s_workerMux);
+        s_worker_starting = false;
+        portEXIT_CRITICAL(&s_workerMux);
         ESP_LOGE(TAG, "ct_ble worker create failed (int=%u largest=%u)",
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         return ESP_ERR_NO_MEM;
     }
+    portENTER_CRITICAL(&s_workerMux);
     s_worker = created;
+    s_worker_starting = false;
+    portEXIT_CRITICAL(&s_workerMux);
     ESP_LOGI(TAG, "ct_ble worker up — free %u int %u largest_int %u",
              (unsigned)esp_get_free_heap_size(),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -616,20 +677,24 @@ esp_err_t ct_prov_ble_start_worker(void)
 void ct_prov_ble_stop(void)
 {
     s_want_up = false;
+    /* Interrupt any in-flight Wi-Fi STA association wait so s_worker exits promptly. */
+    wifi_sta_abort_wait();
     if (!s_started) {
         return;
     }
     if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
         ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
         s_conn = BLE_HS_CONN_HANDLE_NONE;
+        s_d2c_indicate = false;
+        s_enc_ok = false;
+        s_have_peer = false;
         vTaskDelay(pdMS_TO_TICKS(80));
     }
     ble_gap_adv_stop();
     s_synced = false;
 
-    /* Worker may be blocked in wifi_sta_try_connect (BLE path ≤6 s) or a
-     * long indicate. Wait well past that before tearing NimBLE — a 3 s cap
-     * used to deinit under the worker and corrupt the stack. */
+    /* Worker may be blocked in wifi_sta_try_connect or a long indicate.
+     * Wait for it to exit before tearing NimBLE down. */
     for (int i = 0; i < 200 && s_worker; i++) {
         vTaskDelay(pdMS_TO_TICKS(50));
     }
@@ -645,9 +710,15 @@ void ct_prov_ble_stop(void)
     }
     nimble_port_deinit();
     s_started = false;
-    /* The host task is gone: release any half-received request buffer, or the
-     * next ct_frag_assembler_init() zeroes the pointer and leaks it. */
+    /* The host task is gone: release any half-received request buffer and
+     * drain any unconsumed queued jobs so nothing leaks across sessions. */
     ct_frag_assembler_deinit(&s_rx);
+    if (s_job_q) {
+        ct_ble_job_t stale;
+        while (xQueueReceive(s_job_q, &stale, 0) == pdTRUE) {
+            free(stale.json);
+        }
+    }
     ESP_LOGI(TAG, "NimBLE fully stopped");
 }
 

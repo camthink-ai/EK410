@@ -222,6 +222,25 @@ static void test_grey_stays_grey(void)
     const long mid_black = count_ink(frame, BLACK);
     expect(mid_black + count_ink(frame, WHITE) == 1600L * 1200, "mid grey: only black and white");
     expect(mid_black > 100000, "mid grey: still dotted, it is below the paper floor");
+    /* sky blue must mix blue + white rather than turning mint green */
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        rgb[i * 3] = 145;
+        rgb[i * 3 + 1] = 190;
+        rgb[i * 3 + 2] = 240;
+    }
+    expect(img_dither_native(rgb, w, h, 1600, 1200, frame, malloc, NULL) == 0, "sky blue: rc");
+    expect(count_ink(frame, BLUE) > 1600L * 1200 * 15 / 100 &&
+               count_ink(frame, GREEN) < 1600L * 1200 / 100,
+           "sky blue: renders blue + white without green cast");
+    /* warm grey asphalt (spread ~18 < 32) stays neutral black/white without rainbow confetti */
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        rgb[i * 3] = 140;
+        rgb[i * 3 + 1] = 131;
+        rgb[i * 3 + 2] = 122;
+    }
+    expect(img_dither_native(rgb, w, h, 1600, 1200, frame, malloc, NULL) == 0, "asphalt grey: rc");
+    expect((count_ink(frame, BLACK) + count_ink(frame, WHITE)) * 100 / (1600L * 1200) > 85,
+           "asphalt grey: stays overwhelmingly neutral black/white");
     free(rgb);
     free(frame);
 }
@@ -289,6 +308,65 @@ static void test_tone_of_a_gradient(void)
     free(frame);
 }
 
+static void test_locate_bounds_and_nonpow2(void)
+{
+    /* 2x2 high-contrast cover upscaled to 1600x1200: border pixels at x=0 and
+     * y=0 must clamp purely to the corner ink (no f<0 border inversion). */
+    uint8_t *rgb2 = malloc(2 * 2 * 3);
+    uint8_t *frame = frame_new();
+    if (!rgb2) {
+        exit(3);
+    }
+    memcpy(rgb2 + 0, kRgb[BLACK], 3);
+    memcpy(rgb2 + 3, kRgb[WHITE], 3);
+    memcpy(rgb2 + 6, kRgb[WHITE], 3);
+    memcpy(rgb2 + 9, kRgb[BLACK], 3);
+    expect(img_dither_native(rgb2, 2, 2, 1600, 1200, frame, malloc, NULL) == 0,
+           "2x2 border clamp: rc");
+    expect(px(frame, 0, 0) == BLACK && px(frame, 1599, 0) == WHITE &&
+           px(frame, 0, 1199) == WHITE && px(frame, 1599, 1199) == BLACK,
+           "2x2 border clamp: corners stay pure");
+    free(rgb2);
+
+    /* Non-power-of-two upscale (401x301 -> 1600x1200): monotonic horizontal
+     * grey ramp must stay monotonic per 200-px band (no 256&255 wrap-around). */
+    const int w = 401, h = 301;
+    uint8_t *ramp = malloc((size_t)w * h * 3);
+    if (!ramp) {
+        exit(3);
+    }
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            uint8_t v = (uint8_t)(255 - (x * 255) / (w - 1));
+            memset(ramp + ((size_t)y * w + x) * 3, v, 3);
+        }
+    }
+    expect(img_dither_native(ramp, w, h, 1600, 1200, frame, malloc, NULL) == 0,
+           "401x301 ramp: rc");
+    long prev_black = -1;
+    int mono = 1;
+    for (int band = 0; band < 8; band++) {
+        long black = 0;
+        for (int ly = 0; ly < 1200; ly++) {
+            for (int lx = band * 200; lx < band * 200 + 200; lx++) {
+                black += px(frame, lx, ly) == BLACK;
+            }
+        }
+        if (black < prev_black) {
+            mono = 0;
+        }
+        prev_black = black;
+    }
+    expect(mono, "401x301 ramp: monotonic across non-power-of-2 scaling");
+    free(ramp);
+    free(frame);
+}
+
+static void *capped_alloc(size_t n)
+{
+    return (n <= 60u * 1024u) ? malloc(n) : NULL;
+}
+
 static void test_failure_leaves_the_frame_alone(void)
 {
     uint8_t *frame = frame_new(), *copy = malloc(FRAME_BYTES);
@@ -302,10 +380,16 @@ static void test_failure_leaves_the_frame_alone(void)
     expect(memcmp(copy, frame, FRAME_BYTES) == 0, "no memory: frame untouched");
     expect(img_dither_native(rgb, 1, 1, 1000, 1200, frame, malloc, NULL) == -1,
            "grid 1000 wide: refused");
+    expect(img_dither_native(rgb, 1, 1, 800, 300, frame, malloc, NULL) == -1,
+           "grid 300 tall (step_y=4): refused");
     expect(img_dither_native(rgb, 1, 1, 1600, 1200, NULL, malloc, NULL) == -1,
            "no frame: refused");
     expect(img_dither_native(NULL, 1, 1, 1600, 1200, frame, malloc, NULL) == -1,
            "no source: refused");
+    /* 5-bit OKLab LUT + two error columns + line buffers fit within 60 KB */
+    expect(img_dither_native(rgb, 1, 1, 1600, 1200, frame, capped_alloc, NULL) == 0,
+           "oklab 5-bit work mem fits within 60 KB");
+    expect(bad_nibbles(frame) == 0, "oklab 5-bit capped alloc writes valid nibbles");
     free(frame);
     free(copy);
 }
@@ -316,6 +400,7 @@ int main(void)
     test_grey_stays_grey();
     test_cover_fit();
     test_tone_of_a_gradient();
+    test_locate_bounds_and_nonpow2();
     test_failure_leaves_the_frame_alone();
     printf("RESULT: %s - %d checks, %d failed\n", fails ? "fail" : "pass", checks, fails);
     return fails ? 1 : 0;

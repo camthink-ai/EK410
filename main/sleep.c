@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_sleep.h"
@@ -43,6 +44,7 @@
 #define TAG "-->SLP"
 
 static esp_timer_handle_t s_sleepTimer;
+static SemaphoreHandle_t s_sleepMu;
 static bool s_armed;
 static bool s_cycleStarted; /* wake+arm once per boot */
 static bool s_entering;
@@ -98,8 +100,17 @@ static int wake_window_sec(void)
     return sec;
 }
 
+static void sleep_timer_cb(void *arg);
+
 void sleep_capture_wake_cause(void)
 {
+    if (!s_sleepMu) {
+        s_sleepMu = xSemaphoreCreateRecursiveMutex();
+    }
+    if (!s_sleepTimer) {
+        const esp_timer_create_args_t args = { .name = "sleep", .callback = sleep_timer_cb };
+        (void)esp_timer_create(&args, &s_sleepTimer);
+    }
     s_wakeSrc = SLEEP_WAKE_NONE;
     esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
     if (cause == ESP_SLEEP_WAKEUP_TIMER) {
@@ -182,9 +193,7 @@ static bool sleep_entry_superseded(void)
 static void sleep_go_task(void *arg)
 {
     (void)arg;
-    portENTER_CRITICAL(&s_enterMux);
-    s_entryGen = s_sleepGen;
-    portEXIT_CRITICAL(&s_enterMux);
+    /* s_entryGen was already snapshotted atomically when s_entering was claimed. */
     if (prov_window_busy()) {
         ESP_LOGW(TAG, "provisioning window up — abort deep sleep");
         evtlog_event("SLP", "abort — provisioning up");
@@ -202,7 +211,6 @@ static void sleep_go_task(void *arg)
         evtlog_event("SLP", "defer — ota busy");
         ack_aborted("ota_busy");
         sleep_entry_clear();
-        sleep_arm_from_config();
         vTaskDelete(NULL);
         return;
     }
@@ -245,7 +253,6 @@ static void sleep_go_task(void *arg)
         ack_aborted("ota_busy");
         app_epd_sleep_abort();
         sleep_entry_clear();
-        sleep_arm_from_config();
         vTaskDelete(NULL);
         return;
     }
@@ -255,7 +262,9 @@ static void sleep_go_task(void *arg)
         ack_aborted("policy_changed");
         app_epd_sleep_abort();
         sleep_entry_clear();
-        sleep_arm_from_config();
+        if (!prov_window_busy()) {
+            sleep_arm_from_config();
+        }
         vTaskDelete(NULL);
         return;
     }
@@ -265,7 +274,9 @@ static void sleep_go_task(void *arg)
                  timed ? 1 : 0, s_wakeMainOnly ? 1 : 0);
 
     bool preview_was_due = false;
+    bool did_stop_mqtt = false;
     if (mqtt_is_connected() || mqtt_is_started()) {
+        did_stop_mqtt = true;
         if (mqtt_is_connected()) {
             /* A due preview is ~160 KB and was stalling this task (and every
              * timer) on the way into sleep. Boot re-arms it from last_frame;
@@ -283,16 +294,27 @@ static void sleep_go_task(void *arg)
             }
         }
         vTaskDelay(pdMS_TO_TICKS(200));
+    } else {
+        /* Give any HTTP sleepNow / hibernate response time to flush TCP. */
+        vTaskDelay(pdMS_TO_TICKS(150));
     }
     /* MQTT teardown can take seconds. A mode change in that window must not
      * still cut the radio. */
     if (sleep_entry_superseded()) {
         ESP_LOGW(TAG, "sleep policy changed before radio off — defer");
         evtlog_event("SLP", "defer — policy changed");
+        if (preview_was_due) {
+            mqtt_note_frame_changed();
+        }
+        if (did_stop_mqtt) {
+            mqtt_restore_after_temp_stop();
+        }
         ack_aborted("policy_changed");
         app_epd_sleep_abort();
         sleep_entry_clear();
-        sleep_arm_from_config();
+        if (!prov_window_busy()) {
+            sleep_arm_from_config();
+        }
         vTaskDelete(NULL);
         return;
     }
@@ -323,7 +345,7 @@ static void sleep_go_task(void *arg)
                 mqtt_note_frame_changed();
             }
             (void)board_ioext_epad_power(true);
-            (void)board_ioext_vbat_dect_en(true);
+            /* Keep VBAT_DECT_EN off — battery_read_mv() turns it on transiently. */
             /* wifi_on_external_stop() already cleared s_wifiStarted — start
              * must succeed before we mark the driver up again. */
             esp_err_t werr = esp_wifi_start();
@@ -384,6 +406,7 @@ static void sleep_timer_cb(void *arg)
     s_entering = true;
     s_armed = false;
     s_wakeMainOnly = false;
+    s_entryGen = s_sleepGen;
     portEXIT_CRITICAL(&s_enterMux);
     /* Hibernate button re-sleep / CYCLE window: never cut SoftAP/BLE. */
     if (prov_window_busy()) {
@@ -394,21 +417,37 @@ static void sleep_timer_cb(void *arg)
     if (xTaskCreate(sleep_go_task, "sleep_go", 4096, NULL, 5, NULL) != pdPASS) {
         s_entering = false;
         ESP_LOGE(TAG, "sleep_timer: task spawn failed — re-arm cycle");
-        evtlog_event("SLP", "timer spawn failed");
         sleep_arm_from_config();
     }
 }
 
 static void sleep_schedule(void)
 {
+    if (s_sleepMu) {
+        xSemaphoreTakeRecursive(s_sleepMu, portMAX_DELAY);
+    }
     if (!s_sleepTimer) {
         const esp_timer_create_args_t args = { .name = "sleep", .callback = sleep_timer_cb };
-        ESP_ERROR_CHECK(esp_timer_create(&args, &s_sleepTimer));
+        if (esp_timer_create(&args, &s_sleepTimer) != ESP_OK) {
+            ESP_LOGE(TAG, "sleep timer create failed");
+            if (s_sleepMu) {
+                xSemaphoreGiveRecursive(s_sleepMu);
+            }
+            return;
+        }
     }
     int wake_s = wake_window_sec();
-    esp_timer_stop(s_sleepTimer);
-    ESP_ERROR_CHECK(esp_timer_start_once(s_sleepTimer, (uint64_t)wake_s * 1000000ULL));
-    s_armed = true;
+    (void)esp_timer_stop(s_sleepTimer);
+    esp_err_t err = esp_timer_start_once(s_sleepTimer, (uint64_t)wake_s * 1000000ULL);
+    if (err == ESP_OK) {
+        s_armed = true;
+    } else {
+        s_armed = false;
+        ESP_LOGW(TAG, "sleep timer start failed: %s", esp_err_to_name(err));
+    }
+    if (s_sleepMu) {
+        xSemaphoreGiveRecursive(s_sleepMu);
+    }
 }
 
 void sleep_arm_from_config(void)
@@ -416,6 +455,9 @@ void sleep_arm_from_config(void)
     powerAttr_t p;
     cfg_get_power_attr(&p);
     if (p.mode == POWER_MODE_CYCLE && p.sleepMin > 0) {
+        if (s_entering || prov_window_busy()) {
+            return;
+        }
         ESP_LOGI(TAG, "sleep cycle armed: %d min, wake window %d s",
                  p.sleepMin, wake_window_sec());
         sleep_schedule();
@@ -518,13 +560,17 @@ void sleep_on_sta_online(void)
         ESP_LOGI(TAG, "always — no sleep cycle");
         return;
     }
+    bool run_wake_url = false;
+    portENTER_CRITICAL(&s_enterMux);
     if (!s_cycleStarted) {
         s_cycleStarted = true;
-        if (p.wakeUrl[0] != '\0') {
-            ESP_LOGI(TAG, "wake render: %s", p.wakeUrl);
-            if (app_epd_url_async(p.wakeUrl, NULL) != 0) {
-                wake_url_retry_later(p.wakeUrl);
-            }
+        run_wake_url = (p.wakeUrl[0] != '\0');
+    }
+    portEXIT_CRITICAL(&s_enterMux);
+    if (run_wake_url) {
+        ESP_LOGI(TAG, "wake render: %s", p.wakeUrl);
+        if (app_epd_url_async(p.wakeUrl, NULL) != 0) {
+            wake_url_retry_later(p.wakeUrl);
         }
     }
     /* The first visit starts the cycle. Later visits (GOT_IP after a BLE or
@@ -552,10 +598,8 @@ void sleep_arm_offline_fallback(void)
 void sleep_arm_hibernate_button_resleep(void)
 {
     /* Accidental MAIN/PAGE wake from hibernate: RAM-only pending is gone after
-     * deep sleep, so re-arm a wakeSec one-shot that returns to hibernate. */
-    if (s_entering || sleep_is_armed() || prov_window_busy()) {
-        return;
-    }
+     * deep sleep, so latch s_hibernateAwake even if SoftAP/BLE opened during
+     * boot STA join — sleep_on_prov_closed() will arm the return window. */
     powerAttr_t p;
     cfg_get_power_attr(&p);
     if (p.mode != POWER_MODE_HIBERNATE) {
@@ -563,6 +607,14 @@ void sleep_arm_hibernate_button_resleep(void)
     }
     sleep_wake_src_t w = sleep_get_wake_src();
     const bool gpio_wake = (w == SLEEP_WAKE_MAIN || w == SLEEP_WAKE_PAGE);
+    if (gpio_wake) {
+        portENTER_CRITICAL(&s_enterMux);
+        s_hibernateAwake = true;
+        portEXIT_CRITICAL(&s_enterMux);
+    }
+    if (s_entering || sleep_is_armed() || prov_window_busy()) {
+        return;
+    }
     if (!gpio_wake && !s_hibernateAwake) {
         return;
     }
@@ -628,6 +680,9 @@ void sleep_set_ack_cmd(const char *cmd)
 
 void sleep_cancel(void)
 {
+    if (s_sleepMu) {
+        xSemaphoreTakeRecursive(s_sleepMu, portMAX_DELAY);
+    }
     if (s_sleepTimer) {
         esp_timer_stop(s_sleepTimer);
     }
@@ -635,6 +690,9 @@ void sleep_cancel(void)
     s_armed = false;
     s_sleepGen++;
     portEXIT_CRITICAL(&s_enterMux);
+    if (s_sleepMu) {
+        xSemaphoreGiveRecursive(s_sleepMu);
+    }
 }
 
 void sleep_kick(void)
@@ -643,7 +701,7 @@ void sleep_kick(void)
      * CYCLE restarts its window. HIBERNATE does the same when this boot still
      * owes a return to sleep — cancelling there used to leave the unit awake
      * until the next GOT_IP. */
-    if (wifi_softap_is_up() || wifi_ble_prov_is_up()) {
+    if (prov_window_busy()) {
         sleep_cancel();
         return;
     }
@@ -660,34 +718,19 @@ void sleep_kick(void)
 
 static bool sleep_enter(bool main_only, const char *ack_cmd)
 {
-    /* sleep_now: never tear down SoftAP. power_off: close it then proceed. */
-    if (wifi_softap_is_up()) {
-        if (!main_only) {
-            ESP_LOGW(TAG, "sleep_now ignored — SoftAP provisioning is up");
-            evtlog_event("SLP", "ignored — softap up");
-            s_ackCmd[0] = '\0';
-            return false;
-        }
-        ESP_LOGI(TAG, "power_off — closing SoftAP first");
-        wifi_softap_close();
-    }
+    /* Reject BEFORE touching s_ackCmd or s_sleepGen — an active entry may own them. */
     if (ota_busy()) {
         ESP_LOGW(TAG, "%s ignored — OTA in progress",
                  main_only ? "power_off" : "sleep_now");
         evtlog_event("SLP", "ignored — ota busy");
-        s_ackCmd[0] = '\0';
         return false;
     }
-    if (wifi_ble_prov_is_up()) {
-        ESP_LOGW(TAG, "%s: closing BLE first",
-                 main_only ? "power_off" : "sleep_now");
-        s_inSleepNow = true;
-        /* Drop SoftAP-pending so wifi_ble_prov_close does not reopen SoftAP. */
-        cfg_softap_pending_set(false);
-        wifi_ble_prov_close();
-        s_inSleepNow = false;
+    if (!main_only && wifi_softap_is_up()) {
+        ESP_LOGW(TAG, "sleep_now ignored — SoftAP provisioning is up");
+        evtlog_event("SLP", "ignored — softap up");
+        return false;
     }
-    sleep_cancel();
+
     portENTER_CRITICAL(&s_enterMux);
     if (s_entering) {
         portEXIT_CRITICAL(&s_enterMux);
@@ -697,17 +740,47 @@ static bool sleep_enter(bool main_only, const char *ack_cmd)
     }
     s_wakeMainOnly = main_only;
     s_entering = true;
-    portEXIT_CRITICAL(&s_enterMux);
-    /* Bind ack before spawn so sleep_go abort can follow up (same prio as mqtt). */
+    s_entryGen = s_sleepGen;
+    s_inSleepNow = true;
     if (ack_cmd && ack_cmd[0]) {
         strlcpy(s_ackCmd, ack_cmd, sizeof(s_ackCmd));
     } else {
         s_ackCmd[0] = '\0';
     }
+    portEXIT_CRITICAL(&s_enterMux);
+
+    if (s_sleepMu) {
+        xSemaphoreTakeRecursive(s_sleepMu, portMAX_DELAY);
+    }
+    if (s_sleepTimer) {
+        esp_timer_stop(s_sleepTimer);
+    }
+    s_armed = false;
+    if (s_sleepMu) {
+        xSemaphoreGiveRecursive(s_sleepMu);
+    }
+
+    /* Close active provisioning window while s_inSleepNow == true so
+     * sleep_on_prov_closed() cannot hijack this entry or reopen SoftAP. */
+    if (main_only && wifi_softap_is_up()) {
+        ESP_LOGI(TAG, "power_off — closing SoftAP first");
+        wifi_softap_close();
+    }
+    if (wifi_ble_prov_is_up()) {
+        ESP_LOGW(TAG, "%s: closing BLE first",
+                 main_only ? "power_off" : "sleep_now");
+        /* Drop SoftAP-pending so wifi_ble_prov_close does not reopen SoftAP. */
+        cfg_softap_pending_set(false);
+        wifi_ble_prov_close();
+    }
+    s_inSleepNow = false;
+
     if (xTaskCreate(sleep_go_task, "sleep_go", 4096, NULL, 5, NULL) != pdPASS) {
+        portENTER_CRITICAL(&s_enterMux);
         s_entering = false;
         s_wakeMainOnly = false;
         s_ackCmd[0] = '\0';
+        portEXIT_CRITICAL(&s_enterMux);
         ESP_LOGE(TAG, "%s: task spawn failed",
                  main_only ? "power_off" : "sleep_now");
         return false;

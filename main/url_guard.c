@@ -66,6 +66,11 @@ static bool ipv4_is_blocked(const uint8_t b[4])
 
 static bool ipv6_is_blocked(const uint8_t b[16])
 {
+    /* :: unspecified */
+    static const uint8_t unspec[16] = { 0 };
+    if (memcmp(b, unspec, 16) == 0) {
+        return true;
+    }
     /* ::1 */
     static const uint8_t loopback[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
     if (memcmp(b, loopback, 16) == 0) {
@@ -79,9 +84,26 @@ static bool ipv6_is_blocked(const uint8_t b[16])
     if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) {
         return true;
     }
+    /* fec0::/10 deprecated site-local */
+    if (b[0] == 0xfe && (b[1] & 0xc0) == 0xc0) {
+        return true;
+    }
+    /* ff00::/8 multicast */
+    if (b[0] == 0xff) {
+        return true;
+    }
     /* IPv4-mapped ::ffff:a.b.c.d — apply the same IPv4 rules */
     static const uint8_t v4mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
     if (memcmp(b, v4mapped, 12) == 0) {
+        return ipv4_is_blocked(b + 12);
+    }
+    /* NAT64 64:ff9b::/96 — apply the same IPv4 rules */
+    static const uint8_t nat64[12] = { 0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0 };
+    if (memcmp(b, nat64, 12) == 0) {
+        return ipv4_is_blocked(b + 12);
+    }
+    /* IPv4-compatible ::a.b.c.d (nonzero low 32 bits) */
+    if (memcmp(b, unspec, 12) == 0) {
         return ipv4_is_blocked(b + 12);
     }
     return false;

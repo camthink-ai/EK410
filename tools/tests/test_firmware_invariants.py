@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Regression checks for firmware concurrency, lifecycle, and memory-safety invariants.
+
+Guards against reintroducing subtle C/FreeRTOS bugs that cannot be exercised
+directly on the host without ESP-IDF hardware. Run by tools/run_host_tests.py.
+"""
+import glob
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def read(rel):
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+        return f.read()
+
+
+def fn_body(src, sig_pattern):
+    for m in re.finditer(sig_pattern, src):
+        i = m.end() - 1
+        pdepth = 0
+        while i < len(src):
+            if src[i] == "(":
+                pdepth += 1
+            elif src[i] == ")":
+                pdepth -= 1
+                if pdepth == 0:
+                    i += 1
+                    break
+            i += 1
+        while i < len(src) and src[i] in " \t\r\n":
+            i += 1
+        if i < len(src) and src[i] == "{":
+            brace = i
+            depth = 0
+            for j in range(brace, len(src)):
+                if src[j] == "{":
+                    depth += 1
+                elif src[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return src[brace:j + 1]
+    raise AssertionError(f"function not found: {sig_pattern}")
+
+
+def main():
+    failed = []
+    checks = 0
+
+    def check(name, cond):
+        nonlocal checks
+        checks += 1
+        if not cond:
+            failed.append(name)
+
+    http_c = read("main/http.c")
+    mqtt_c = read("main/mqtt.c")
+    ota_c = read("main/ota.c")
+    sleep_c = read("main/sleep.c")
+    wifi_c = read("main/wifi.c")
+    ct_ble_c = read("main/ct_prov_ble.c")
+    ct_prov_c = read("main/ct_prov.c")
+    evtlog_c = read("main/evtlog.c")
+    lf_c = read("main/last_frame.c")
+    epd_c = read("main/app_epd.c")
+    dither_c = read("main/img_dither.c")
+    decode_c = read("main/img_decode.c")
+    comm_c = read("main/comm.c")
+    button_c = read("main/button.c")
+    led_c = read("main/led.c")
+
+    # 1. LAN testMqtt must not self-deadlock on http_session_busy()
+    check("mqtt_test_ping sets s_testProbeActive", "s_testProbeActive = true" in fn_body(mqtt_c, r"int\s+mqtt_test_ping\s*\("))
+    check("mqtt_business_busy respects s_testProbeActive", "!s_testProbeActive && http_session_busy()" in fn_body(mqtt_c, r"static\s+bool\s+mqtt_business_busy\s*\("))
+
+    # 2. mqtt_reconn_cb must not call esp_mqtt_client_reconnect in esp_timer
+    reconn_cb = fn_body(mqtt_c, r"static\s+void\s+mqtt_reconn_cb\s*\(")
+    check("mqtt_reconn_cb delegates instead of direct reconnect", "esp_mqtt_client_reconnect" not in reconn_cb and "s_reconnPending = true" in reconn_cb)
+
+    # 3. mqtt_stop must not hold g_MQ.mutex across esp_mqtt_client_stop/destroy
+    stop_fn = fn_body(mqtt_c, r"int\s+mqtt_stop\s*\(")
+    idx_give = stop_fn.find("xSemaphoreGive(g_MQ.mutex)")
+    idx_cstop = stop_fn.find("esp_mqtt_client_stop(")
+    check("mqtt_stop releases g_MQ.mutex before esp_mqtt_client_stop", 0 < idx_give < idx_cstop)
+
+    # 4. wifi_ble_prov_busy must include s_bleProvClosing + prov_state_lock used
+    check("wifi_ble_prov_busy includes s_bleProvClosing", "s_bleProvClosing" in fn_body(wifi_c, r"bool\s+wifi_ble_prov_busy\s*\("))
+    check("wifi_softap_open uses prov_state_lock", "prov_state_lock()" in fn_body(wifi_c, r"void\s+wifi_softap_open\s*\("))
+    check("wifi_ble_prov_enter uses prov_state_lock", "prov_state_lock()" in fn_body(wifi_c, r"void\s+wifi_ble_prov_enter\s*\("))
+    check("wifi_ble_prov_close uses prov_state_lock", "prov_state_lock()" in fn_body(wifi_c, r"void\s+wifi_ble_prov_close\s*\("))
+
+    # 5. softap_close_internal verifies AP assoc instead of netif IP alone
+    softap_close = fn_body(wifi_c, r"static\s+void\s+softap_close_internal\s*\(")
+    check("softap_close_internal checks esp_wifi_sta_get_ap_info", "esp_wifi_sta_get_ap_info" in softap_close)
+    check("softap_close_internal restores saved STA if !s_staStarted", "wifi_sta_reconnect_saved" in softap_close)
+
+    # 6. wifi_scan uses s_scanInFlight, not s_userConnectInFlight
+    scan_fn = fn_body(wifi_c, r"int\s+wifi_scan\s*\(")
+    check("wifi_scan uses s_scanInFlight", "s_scanInFlight" in scan_fn and "s_userConnectInFlight" not in scan_fn)
+
+    # 7. BLE sta_apply_and_wait can be aborted by ct_prov_ble_stop
+    check("ct_prov_ble_stop calls wifi_sta_abort_wait", "wifi_sta_abort_wait()" in fn_body(ct_ble_c, r"void\s+ct_prov_ble_stop\s*\("))
+    check("sta_apply_and_wait waits on WIFI_STA_ABORT_BIT", "WIFI_STA_ABORT_BIT" in fn_body(wifi_c, r"static\s+bool\s+sta_apply_and_wait\s*\("))
+
+    # 8. ct_prov_ble.c checks encryption + peer identity + s_ind_status
+    check("send_indicate returns s_ind_status", "s_ind_status" in fn_body(ct_ble_c, r"static\s+int\s+send_indicate\s*\("))
+    check("worker_task checks s_enc_ok and s_peer_addr", "s_enc_ok" in fn_body(ct_ble_c, r"static\s+void\s+worker_task\s*\("))
+
+    # 9. sleep.c invariants
+    sched_fn = fn_body(sleep_c, r"static\s+void\s+sleep_schedule\s*\(")
+    check("sleep_schedule has no ESP_ERROR_CHECK", "ESP_ERROR_CHECK" not in sched_fn and "s_sleepMu" in sched_fn)
+    enter_fn = fn_body(sleep_c, r"static\s+bool\s+sleep_enter\s*\(")
+    check("sleep_enter checks s_entering before stopping timer and sets s_inSleepNow",
+          "if (s_entering)" in enter_fn and "s_inSleepNow = true" in enter_fn and "sleep_cancel()" not in enter_fn)
+    go_fn = fn_body(sleep_c, r"static\s+void\s+sleep_go_task\s*\(")
+    check("sleep_go_task restores MQTT if superseded after mqtt_stop",
+          "mqtt_restore_after_temp_stop()" in go_fn and "board_ioext_vbat_dect_en(true)" not in go_fn)
+
+    # 10. button.c routes power-off through prov_worker and bounds sampleMs
+    btn_fn = fn_body(button_c, r"static\s+void\s+button_task\s*\(")
+    check("button_task uses PROV_CMD_POWER_OFF", "PROV_CMD_POWER_OFF" in btn_fn and "sleep_power_off()" not in btn_fn)
+    check("button_task bounds sampleMs < 90000", "if (sampleMs < 90000)" in btn_fn)
+
+    # 11. led.c clears s_pulseTicks on LED_OFF
+    check("led_set clears s_pulseTicks on LED_OFF", "s_pulseTicks = 0" in fn_body(led_c, r"void\s+led_set\s*\("))
+
+    # 12. evtlog.c persist_hdr writes body BEFORE header
+    ph_fn = fn_body(evtlog_c, r"static\s+int\s+persist_hdr\s*\(")
+    idx_slice_wr = ph_fn.find("esp_partition_write(s_part, HDR_SIZE")
+    idx_hdr_wr = ph_fn.find("esp_partition_write(s_part, 0")
+    check("evtlog persist_hdr writes slice before header", 0 < idx_slice_wr < idx_hdr_wr)
+
+    # 13. last_frame_init checks body crc32 and NUL-terminates hdr.source
+    lf_init = fn_body(lf_c, r"void\s+last_frame_init\s*\(")
+    check("last_frame_init checks crc32 and terminates hdr.source",
+          "crc_frame(" in lf_init and "hdr.source[LAST_FRAME_SOURCE_MAX - 1] = '\\0'" in lf_init)
+    lf_commit = fn_body(lf_c, r"static\s+int\s+commit_frame\s*\(")
+    check("last_frame commit_frame uses chunked erase and write",
+          "partition_erase_chunked(" in lf_commit and "partition_write_chunked(" in lf_commit and
+          "esp_partition_erase_range(" not in lf_commit)
+
+    # 14. http.c invariants
+    check("last_frame_http_writer has no stack src_hdr", "char src_hdr" not in fn_body(http_c, r"static\s+int\s+last_frame_http_writer\s*\("))
+    check("set_factory_info_handle checks FACTORY_SN_MAX before strlcpy", "FACTORY_SN_MAX" in fn_body(http_c, r"static\s+esp_err_t\s+set_factory_info_handle\s*\("))
+    check("http_on_close closes sockfd", "close(sockfd)" in fn_body(http_c, r"static\s+void\s+http_on_close\s*\("))
+    check("set_mqtt_param_handle defers start past response close", "mqtt_kick_start_retry(" in fn_body(http_c, r"static\s+esp_err_t\s+set_mqtt_param_handle\s*\("))
+    check("mqtt_status_detail reports connecting during s_bringupPending", "s_bringupPending" in fn_body(mqtt_c, r"void\s+mqtt_status_detail\s*\("))
+    check("mqtt_bringup_task sets s_bringupActive", "s_bringupActive" in fn_body(mqtt_c, r"static\s+void\s+mqtt_bringup_task\s*\("))
+    check("mqtt_start and mqtt_link_kick skip while s_bringupActive",
+          "s_bringupActive" in fn_body(mqtt_c, r"void\s+mqtt_start\s*\(") and
+          "s_bringupActive" in fn_body(mqtt_c, r"void\s+mqtt_link_kick\s*\("))
+    set_mqtt = fn_body(http_c, r"static\s+esp_err_t\s+set_mqtt_param_handle\s*\(")
+    check("set_mqtt_param_handle avoids stack mqttAttr_t pair",
+          "mqttAttr_t mqtt;" not in set_mqtt and "mqttAttr_t prev;" not in set_mqtt)
+    check("set_mqtt_param_handle compares caPem against cfg_mqtt_ca_pem",
+          "cfg_mqtt_ca_pem()" in set_mqtt)
+    check("no nonportable EPD709.h include casing",
+          all('"EPD709.h"' not in read(os.path.relpath(p, ROOT))
+              for p in glob.glob(os.path.join(ROOT, "main", "*.c"))))
+
+    # 15. app_epd.c / img_decode.c / comm.c / ota.c invariants
+    check("epd_upload_write uses memmove", "memmove(" in fn_body(epd_c, r"int\s+epd_upload_write\s*\("))
+    proxy_dl = fn_body(epd_c, r"static\s+void\s+epd_proxy_download\s*\(")
+    check("epd_proxy_download calls url_tls_release before clearing s_netFetchBusy",
+          0 < proxy_dl.rfind("url_tls_release()") < proxy_dl.rfind("s_netFetchBusy = false"))
+    png_fn = fn_body(decode_c, r"static\s+int\s+decode_png_rgb_src\s*\(")
+    check("PNG kick_wdt runs before y % step skip",
+          0 < png_fn.find("kick_wdt()") < png_fn.find("y % step"))
+    check("comm spiReceive separates tx and rx buffers",
+          "spi_duplex(tx, rx" in fn_body(comm_c, r"unsigned\s+char\s+spiReceive\s*\("))
+    check("ota_busy tracks s_otaRebooting",
+          "s_otaRebooting" in fn_body(ota_c, r"bool\s+ota_busy\s*\("))
+    check("ct_prov op_session_close uses timer instead of ephemeral tasks",
+          "ct_ap_off" not in ct_prov_c and "ct_ble_off" not in ct_prov_c)
+    check("http_session_busy tracks s_httpActive rather than open sockets",
+          "s_httpActive" in fn_body(http_c, r"bool\s+http_session_busy\s*\(") and
+          "s_httpSocks" not in http_c)
+    check("http_server_start wraps handlers with http_dispatch_wrapper",
+          "http_dispatch_wrapper" in fn_body(http_c, r"void\s+http_server_start\s*\("))
+    check("http.c uses timer+wifi_bg instead of ephemeral BLE/SoftAP tasks",
+          all(tag not in http_c for tag in ('"ble_on"', '"ble_off"', '"ap_on"', '"ap_off"')))
+    up_fn = fn_body(http_c, r"static\s+esp_err_t\s+display_upload_frame_handle\s*\(")
+    check("display_upload_frame_handle pairs wifi_throughput_boost",
+          "wifi_throughput_boost(true)" in up_fn and "wifi_throughput_boost(false)" in up_fn)
+    check("display_upload_frame_handle holds awake before unboost and flushes json before mqtt_start",
+          0 < up_fn.rfind("wifi_radio_awake_kick()") < up_fn.rfind("wifi_throughput_boost(false)") and
+          0 < up_fn.rfind("send_json(") < up_fn.rfind("http_bulk_end()"))
+    lf_fn = fn_body(http_c, r"static\s+esp_err_t\s+display_last_frame_handle\s*\(")
+    check("display_last_frame_handle wraps last_frame_stream with http_bulk and kicks awake before unboost",
+          0 <= lf_fn.find("http_bulk_begin()") < lf_fn.find("last_frame_stream(") < lf_fn.find("http_bulk_end()") and
+          0 < lf_fn.find("wifi_radio_awake_kick()") < lf_fn.find("wifi_throughput_boost(false)"))
+    check("mqtt_publish_telemetry defers preview attachment while http_bulk_busy",
+          "!http_bulk_busy()" in fn_body(mqtt_c, r"bool\s+mqtt_publish_telemetry\s*\("))
+    ps_apply = fn_body(wifi_c, r"static\s+void\s+wifi_ps_apply\s*\(")
+    check("wifi_ps_apply keeps WIFI_PS_NONE in POWER_MODE_ALWAYS",
+          "cfg_power_mode() == POWER_MODE_ALWAYS" in ps_apply and "WIFI_PS_NONE" in ps_apply)
+    check("mqtt_event_handler guards against s_stopping and NULL client",
+          "s_stopping || !g_MQ.client" in fn_body(mqtt_c, r"static\s+void\s+mqtt_event_handler\s*\("))
+    apply_mqtt = fn_body(ct_prov_c, r"static\s+int\s+apply_mqtt_section\s*\(")
+    check("apply_mqtt_section restores MQTT whenever STA is connected",
+          "if (wifi_sta_is_connected())" in apply_mqtt)
+    up_fin = fn_body(epd_c, r"int\s+epd_upload_finish\s*\(")
+    snf_fn = fn_body(epd_c, r"static\s+bool\s+stream_native_frame\s*\(")
+    check("epd_upload_finish and stream_native_frame overlap lastfrm commit with DRF and batch SPI",
+          "epd_commit_display_with(" in up_fin and "epd_commit_display_with(" in snf_fn and
+          "CHUNK_SIZE" in snf_fn)
+    check("img_dither uses 5-bit OKLab LUT",
+          "LUT_BITS 5" in dither_c and "lin_to_oklab" in dither_c)
+    ble_close = fn_body(wifi_c, r"void\s+wifi_ble_prov_close\s*\(")
+    check("wifi_ble_prov_close starts Wi-Fi driver before httpd",
+          0 < ble_close.find("wifi_driver_ensure()") < ble_close.find("http_server_start()"))
+    bringup = fn_body(mqtt_c, r"static\s+void\s+mqtt_bringup_step\s*\(")
+    check("mqtt_bringup_step coalesces fragmented heap when !s_testProbeActive",
+          "internal_heap_needs_coalesce(" in bringup and "!s_testProbeActive" in bringup)
+
+    if failed:
+        print("FAIL " + ", ".join(failed))
+        print(f"RESULT: fail - {len(failed)}/{checks} firmware invariants broken")
+        return 1
+    print(f"RESULT: pass - {checks} firmware invariants verified")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

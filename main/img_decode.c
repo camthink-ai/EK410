@@ -642,14 +642,13 @@ static unsigned rd16(const uint8_t *p, int be)
     return be ? (unsigned)((p[0] << 8) | p[1]) : (unsigned)(p[0] | (p[1] << 8));
 }
 
-/* Offset of the first marker segment before the scan data whose number is
- * `lo`..`hi`, with its kind and length — 0 when there is none. Walks at most
- * 64 segments; anything malformed ends the walk. */
-static size_t jpeg_find_marker(img_src_t *s, uint8_t lo, uint8_t hi, uint8_t *kind,
-                               size_t *seg_len)
+/* Offset of the first marker segment before the scan data starting at `start_pos`
+ * whose number is `lo`..`hi`, with its kind and length — 0 when there is none. */
+static size_t jpeg_find_marker_from(img_src_t *s, size_t start_pos, uint8_t lo, uint8_t hi,
+                                    uint8_t *kind, size_t *seg_len)
 {
     uint8_t b[2];
-    size_t pos = 2;                                   /* after SOI */
+    size_t pos = start_pos;
     for (int n = 0; n < 64; n++) {
         if (!src_has(s, pos, b, 2) || b[0] != 0xFF || b[1] == 0x00) {
             break;
@@ -689,8 +688,20 @@ static int jpeg_exif_orientation(img_src_t *s)
 {
     uint8_t kind = 0, h[14], t[2], e[12];
     size_t len = 0;
-    const size_t at = jpeg_find_marker(s, 0xE1, 0xE1, &kind, &len);
-    if (!at || len < 22 || !src_has(s, at + 4, h, 14) || memcmp(h, "Exif\0\0", 6) != 0) {
+    size_t pos = 2;
+    size_t at = 0;
+    for (int step = 0; step < 32; step++) {
+        at = jpeg_find_marker_from(s, pos, 0xE1, 0xE1, &kind, &len);
+        if (!at) {
+            return 1;
+        }
+        if (len >= 22 && src_has(s, at + 4, h, 14) && memcmp(h, "Exif\0\0", 6) == 0) {
+            break;
+        }
+        pos = at + 2 + len;
+        at = 0;
+    }
+    if (!at) {
         return 1;
     }
     const int be = h[6] == 'M' && h[7] == 'M';
@@ -703,12 +714,17 @@ static int jpeg_exif_orientation(img_src_t *s)
                            : h[10] | ((uint32_t)h[11] << 8) | ((uint32_t)h[12] << 16) |
                                ((uint32_t)h[13] << 24);
     const size_t tiff = at + 10;
-    if (off + 2 > len || !src_has(s, tiff + off, t, 2)) {
+    if (len < 10 || (size_t)off > len - 10 || !src_has(s, tiff + off, t, 2)) {
         return 1;
     }
     const unsigned count = rd16(t, be);
+    const size_t tiff_len = len - 8;
     for (unsigned i = 0; i < count && i < 256; i++) {
-        if (!src_has(s, tiff + off + 2 + 12 * (size_t)i, e, 12)) {
+        size_t entry_off = (size_t)off + 2 + 12 * (size_t)i;
+        if (entry_off > tiff_len || tiff_len - entry_off < 12) {
+            return 1;
+        }
+        if (!src_has(s, tiff + entry_off, e, 12)) {
             return 1;
         }
         if (rd16(e, be) == 0x0112) {
@@ -725,9 +741,21 @@ static const char *jpeg_unsupported(img_src_t *s)
 {
     uint8_t kind = 0, comps = 0;
     size_t len = 0;
-    const size_t at = jpeg_find_marker(s, 0xC0, 0xCF, &kind, &len);
-    if (!at || kind == 0xC4 || kind == 0xC8 || kind == 0xCC || len < 10 ||
-        !src_has(s, at + 9, &comps, 1)) {
+    size_t pos = 2;
+    size_t at = 0;
+    for (int step = 0; step < 32; step++) {
+        at = jpeg_find_marker_from(s, pos, 0xC0, 0xCF, &kind, &len);
+        if (!at) {
+            return NULL;
+        }
+        if (kind == 0xC4 || kind == 0xC8 || kind == 0xCC) {
+            pos = at + 2 + len;
+            at = 0;
+            continue;
+        }
+        break;
+    }
+    if (!at || len < 10 || !src_has(s, at + 9, &comps, 1)) {
         return NULL;
     }
     if (comps == 1) {
@@ -1018,6 +1046,9 @@ static int decode_png_rgb_src(img_src_t *src, uint8_t **rgb_out, int *w_out, int
     int oy = 0;
     for (png_uint_32 y = 0; y < height; y++) {
         png_read_row(png_ptr, row, NULL);
+        if ((y & 31) == 0) {
+            kick_wdt();
+        }
         if ((int)(y % step) != 0) {
             continue;
         }
@@ -1044,9 +1075,6 @@ static int decode_png_rgb_src(img_src_t *src, uint8_t **rgb_out, int *w_out, int
             ox++;
         }
         oy++;
-        if ((y & 31) == 0) {
-            kick_wdt();
-        }
     }
     png_read_end(png_ptr, NULL);
     free(row);
@@ -1075,7 +1103,8 @@ int img_decode_to_rgb_parts(const uint8_t *const *parts, const size_t *part_lens
     }
     size_t budget = rgb_budget_for(mode);
     /* Sniff from the first bytes of the logical stream (always in part 0). */
-    switch (img_sniff_format(src.part[0], src.plen[0] < 16 ? src.plen[0] : 16)) {
+    size_t n0 = src.plen[0] < src.len ? src.plen[0] : src.len;
+    switch (img_sniff_format(src.part[0], n0 < 16 ? n0 : 16)) {
     case IMG_FMT_JPEG:
         return decode_jpeg_rgb_src(&src, rgb_out, w_out, h_out, budget);
     case IMG_FMT_PNG:

@@ -176,27 +176,28 @@ body.desktop .ov-panel{border-radius:24px; padding:16px 18px 18px}
   flex:1; min-width:0; color:var(--sub); font-size:12px;
   overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
+.ov-panel-stage{
+  flex:1; min-height:0; width:100%;
+  display:flex; align-items:center; justify-content:center;
+}
+body.desktop .ov-panel-stage{container-type:size}
 .ov-panel-frame{
-  position:relative; width:100%;
-  aspect-ratio:1600 / 1200;
+  position:relative; width:100%; max-width:100%; max-height:100%;
+  aspect-ratio:4 / 3;
   border-radius:14px; background:#e6e8ed; overflow:hidden;
   display:flex; align-items:center; justify-content:center;
-  container-type:size;
+  box-shadow:0 1px 0 rgba(9,14,23,.05);
 }
-body.orient-portrait .ov-panel-frame{aspect-ratio:1200 / 1600}
+body.orient-portrait .ov-panel-frame{
+  aspect-ratio:3 / 4;
+  width:min(100%, 420px);
+}
 body.desktop .ov-panel-frame{
-  /* Keep panel ratio; grow inside the card without stretching. */
-  flex:1; min-height:0; max-height:100%;
-  width:100%;
   height:auto;
-  aspect-ratio:1600 / 1200;
-}
-body.desktop.orient-portrait .ov-panel-frame{
-  aspect-ratio:1200 / 1600;
 }
 @supports (width:1cqh){
-  body.desktop .ov-panel-frame{width:min(100%, calc(100cqh * 1600 / 1200))}
-  body.desktop.orient-portrait .ov-panel-frame{width:min(100%, calc(100cqh * 1200 / 1600))}
+  body.desktop .ov-panel-frame{width:min(100%, calc(100cqh * 4 / 3))}
+  body.desktop.orient-portrait .ov-panel-frame{width:min(100%, calc(100cqh * 3 / 4))}
 }
 .ov-panel-frame canvas{
   display:block; width:100%; height:100%;
@@ -498,6 +499,10 @@ body.desktop .orient-seg{height:42px}
 }
 body.desktop .orient-seg button{height:36px}
 .orient-seg button.on{background:var(--ink); color:#fff; box-shadow:0 2px 8px rgba(9,14,23,.12)}
+.orient-seg.compact{height:28px; padding:2px; border-radius:9px}
+body.desktop .orient-seg.compact{height:28px}
+.orient-seg.compact button{height:24px; min-width:30px; padding:0 9px; border-radius:7px; font-size:12px}
+body.desktop .orient-seg.compact button{height:24px}
 .mode-switch button{
   flex:1; border:0; background:transparent; height:40px; border-radius:11px;
   font:inherit; font-size:13px; font-weight:500; color:var(--sub); cursor:pointer;
@@ -550,6 +555,7 @@ body.desktop .stage{border-radius:0; padding:20px 24px 24px; min-height:0; backg
   position:relative;
   container-type:size;
 }
+body:not(.desktop) .bezel{container-type:normal}
 .epd-frame{
   /* Lock panel aspect (4:3 land / 3:4 port). Size from the limiting side of
    * .bezel so desktop/phone and portrait never stretch the bitmap. */
@@ -562,16 +568,14 @@ body.desktop .stage{border-radius:0; padding:20px 24px 24px; min-height:0; backg
   border-radius:8px; background:#f6f4ef; overflow:hidden;
   box-shadow:0 1px 0 rgba(9,14,23,.06), 0 18px 40px rgba(9,14,23,.08);
 }
-@supports (width:1cqh){
-  .epd-frame{width:min(100%, 880px, calc(100cqh * 4 / 3))}
-  body.orient-portrait .epd-frame{width:min(100%, 520px, calc(100cqh * 3 / 4))}
-  body.desktop.orient-portrait .epd-frame{width:min(100%, 420px, calc(100cqh * 3 / 4))}
-}
 body.orient-portrait .epd-frame{
   aspect-ratio:3/4;
-  width:min(100%, 520px);
+  width:min(100%, 460px);
 }
-body.desktop.orient-portrait .epd-frame{width:min(100%, 420px)}
+@supports (width:1cqh){
+  body.desktop .epd-frame{width:min(100%, 880px, calc(100cqh * 4 / 3))}
+  body.desktop.orient-portrait .epd-frame{width:min(100%, 680px, calc(100cqh * 3 / 4))}
+}
 body.desktop #page-display:not([hidden]){display:flex; flex-direction:column; flex:1; min-height:0; height:100%}
 .epd-frame canvas, .epd-frame .frame-fill{
   display:block; width:100%; height:100%;
@@ -771,6 +775,8 @@ body.desktop .fit-pills{padding:8px 22px 0}
   height:32px; padding:0 12px; border-radius:999px; border:1px solid var(--line);
   background:#fff; font:inherit; font-size:12px; line-height:1; color:var(--sub); cursor:pointer}
 .fit-pills button.on{border-color:var(--ink); color:var(--ink); background:#f8f9fb}
+#fieldImage .card-sub{padding:10px 0 0; margin:0}
+#fieldImage .fit-pills{padding:6px 0 0}
 
 .insp-section{flex:0 0 auto; display:flex; flex-direction:column; min-height:0}
 .insp-section.grow{flex:1; min-height:0}
@@ -1127,11 +1133,17 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
           <div class="ov-panel-head">
             <b data-i18n="ov.panel_title">当前画面</b>
             <span class="ov-panel-meta" id="ovPanelMeta">—</span>
+            <div class="seg orient-seg compact" id="ovOrientSeg" role="group" aria-label="Panel orientation">
+              <button type="button" class="on" data-orient="landscape" data-i18n="disp.orient_land">横</button>
+              <button type="button" data-orient="portrait" data-i18n="disp.orient_port">竖</button>
+            </div>
             <button class="btn tiny" type="button" id="btnOvRefreshPanel" data-i18n="ov.panel_refresh">刷新</button>
           </div>
-          <div class="ov-panel-frame">
-            <canvas id="ovPanelCanvas" width="1600" height="1200" aria-label="Current panel"></canvas>
-            <div class="ov-panel-empty" id="ovPanelEmpty" data-i18n="ov.panel_empty">尚无已保存的画面。推屏后会出现在这里。</div>
+          <div class="ov-panel-stage">
+            <div class="ov-panel-frame">
+              <canvas id="ovPanelCanvas" width="1600" height="1200" aria-label="Current panel"></canvas>
+              <div class="ov-panel-empty" id="ovPanelEmpty" data-i18n="ov.panel_empty">尚无已保存的画面。推屏后会出现在这里。</div>
+            </div>
           </div>
         </div>
       </div>
@@ -1291,9 +1303,20 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
             <div class="row"><label>URL</label><input class="ghost grow" id="imgUrl" placeholder="https://…/image.png" style="text-align:left"></div>
             <h3 class="card-sub" data-i18n="disp.fit">适应方式</h3>
             <div class="fit-pills" id="fitPills">
-              <button type="button" data-fit="cover" data-i18n="disp.fit_cover">铺满裁切</button>
-              <button type="button" class="on" data-fit="contain" data-i18n="disp.fit_contain">完整显示</button>
+              <button type="button" class="on" data-fit="cover" data-i18n="disp.fit_cover">铺满裁切</button>
+              <button type="button" data-fit="contain" data-i18n="disp.fit_contain">完整显示</button>
               <button type="button" data-fit="fill" data-i18n="disp.fit_fill">拉伸</button>
+            </div>
+            <h3 class="card-sub" data-i18n="disp.dither">抖动算法</h3>
+            <div class="fit-pills" id="ditherPills">
+              <button type="button" class="on" data-dither="fs" data-i18n="disp.dither_fs">Floyd‑Steinberg</button>
+              <button type="button" data-dither="atkinson" data-i18n="disp.dither_atk">Atkinson</button>
+            </div>
+            <h3 class="card-sub" data-i18n="disp.tone">色彩风格</h3>
+            <div class="fit-pills" id="tonePills">
+              <button type="button" class="on" data-tone="natural" data-i18n="disp.tone_natural">自然</button>
+              <button type="button" data-tone="vivid" data-i18n="disp.tone_vivid">鲜艳</button>
+              <button type="button" data-tone="crisp" data-i18n="disp.tone_crisp">文档</button>
             </div>
             <div class="actions">
               <button class="btn" type="button" id="btnImgUrl" data-i18n="disp.load_preview">加载预览</button>
@@ -1405,6 +1428,23 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
                 </div>
                 <div class="field-block" id="fieldImage" hidden>
                   <button class="btn" type="button" id="btnLayerReplaceImg" style="width:100%" data-i18n="ed.replace_img">更换图片</button>
+                  <h3 class="card-sub" data-i18n="disp.fit">适应方式</h3>
+                  <div class="fit-pills" id="edImgFitPills">
+                    <button type="button" data-fit="cover" data-i18n="disp.fit_cover">铺满裁切</button>
+                    <button type="button" data-fit="contain" data-i18n="disp.fit_contain">完整显示</button>
+                    <button type="button" data-fit="fill" data-i18n="disp.fit_fill">拉伸</button>
+                  </div>
+                  <h3 class="card-sub" data-i18n="disp.dither">抖动算法</h3>
+                  <div class="fit-pills" id="edImgDitherPills">
+                    <button type="button" class="on" data-dither="fs" data-i18n="disp.dither_fs">Floyd‑Steinberg</button>
+                    <button type="button" data-dither="atkinson" data-i18n="disp.dither_atk">Atkinson</button>
+                  </div>
+                  <h3 class="card-sub" data-i18n="disp.tone">色彩风格</h3>
+                  <div class="fit-pills" id="edImgTonePills">
+                    <button type="button" class="on" data-tone="natural" data-i18n="disp.tone_natural">自然</button>
+                    <button type="button" data-tone="vivid" data-i18n="disp.tone_vivid">鲜艳</button>
+                    <button type="button" data-tone="crisp" data-i18n="disp.tone_crisp">文档</button>
+                  </div>
                 </div>
                 <div class="row" id="rowColor"><label data-i18n="ed.color">颜色</label>
                   <select class="ghost grow" id="layerColor">
@@ -1668,13 +1708,15 @@ zh:{
   "err.t_up":"上报 topic 必填","err.t_down":"下行 topic 必填",
   "err.required":"请填写{0}","err.wifi_incomplete":"请完善 Wi‑Fi 必填项","err.mqtt_incomplete":"请完善 MQTT 必填项",
   "toast.scan":"正在扫描附近 Wi‑Fi…","toast.wifi_saved":"Wi‑Fi 已保存","toast.mqtt_saved":"MQTT 已保存",
-  "toast.mqtt_test":"正在测试 MQTT…","toast.mqtt_busy_title":"正在连接 MQTT…","toast.mqtt_busy_sub":"请稍候，热点网页可能短暂无响应。","toast.mqtt_busy_hint":"此期间无法刷图 / 上传，完成后请重试。","toast.mqtt_busy_disp":"MQTT 连接中，请稍后再刷图","toast.filled_sec":"已填入 {0}（需密码）","toast.filled_open":"已填入 {0}（开放）",
+  "toast.mqtt_test":"正在测试 MQTT…","toast.mqtt_busy_title":"正在连接 MQTT…","toast.mqtt_busy_sub":"请稍候，热点网页可能短暂无响应。","toast.mqtt_busy_sub_lan":"请稍候，正在确认与 Broker 的连接。","toast.mqtt_busy_hint":"此期间无法刷图 / 上传，完成后请重试。","toast.mqtt_busy_disp":"MQTT 连接中，请稍后再刷图","toast.filled_sec":"已填入 {0}（需密码）","toast.filled_open":"已填入 {0}（开放）",
   "disp.image":"图片","disp.editor":"编辑器","disp.source":"原色","disp.eink":"墨水六色",
   "disp.color_title":"原色 vs Spectra 6 量化","disp.layout":"布局辅助","disp.push":"刷到屏幕","disp.pushing":"刷屏中…",
   "disp.content_preview":"内容预览","disp.layout_preview":"布局预览","disp.img_src":"图片来源",
   "disp.upload":"上传本地图片","disp.upload_hint":"点击选择或拖入 · JPG / PNG / WebP","disp.or_url":"或填 URL",
   "disp.orient_land":"横","disp.orient_port":"竖",
   "disp.fit":"适应方式","disp.fit_cover":"铺满裁切","disp.fit_contain":"完整显示","disp.fit_fill":"拉伸",
+  "disp.dither":"抖动算法","disp.dither_fs":"Floyd‑Steinberg","disp.dither_atk":"Atkinson",
+  "disp.tone":"色彩风格","disp.tone_natural":"自然","disp.tone_vivid":"鲜艳","disp.tone_crisp":"文档",
   "disp.load_preview":"加载预览","disp.load_screen":"读取当前屏","disp.show_screen":"显示到屏幕",
   "disp.img_note":"顶部可切换「原色 / 墨水六色」对比量化结果；布局辅助显示安全区与中线。",
   "disp.hint_eink":"墨水六色","disp.hint_source":"原色",
@@ -1735,13 +1777,15 @@ en:{
   "err.t_up":"Uplink topic required","err.t_down":"Downlink topic required",
   "err.required":"Enter {0}","err.wifi_incomplete":"Complete required Wi‑Fi fields","err.mqtt_incomplete":"Complete required MQTT fields",
   "toast.scan":"Scanning nearby Wi‑Fi…","toast.wifi_saved":"Wi‑Fi saved","toast.mqtt_saved":"MQTT saved",
-  "toast.mqtt_test":"Testing MQTT…","toast.mqtt_busy_title":"Connecting MQTT…","toast.mqtt_busy_sub":"Please wait — SoftAP page may pause briefly.","toast.mqtt_busy_hint":"Display push / upload unavailable until this finishes.","toast.mqtt_busy_disp":"MQTT busy — try display push again shortly","toast.filled_sec":"Filled {0} (password required)","toast.filled_open":"Filled {0} (open)",
+  "toast.mqtt_test":"Testing MQTT…","toast.mqtt_busy_title":"Connecting MQTT…","toast.mqtt_busy_sub":"Please wait — SoftAP page may pause briefly.","toast.mqtt_busy_sub_lan":"Please wait — verifying connection to the broker.","toast.mqtt_busy_hint":"Display push / upload unavailable until this finishes.","toast.mqtt_busy_disp":"MQTT busy — try display push again shortly","toast.filled_sec":"Filled {0} (password required)","toast.filled_open":"Filled {0} (open)",
   "disp.image":"Image","disp.editor":"Editor","disp.source":"Original","disp.eink":"E‑ink 6",
   "disp.color_title":"Original vs Spectra 6 quantize","disp.layout":"Layout guides","disp.push":"Push to screen","disp.pushing":"Pushing…",
   "disp.content_preview":"Content preview","disp.layout_preview":"Layout preview","disp.img_src":"Image source",
   "disp.upload":"Upload image","disp.upload_hint":"Click or drop · JPG / PNG / WebP","disp.or_url":"Or enter URL",
   "disp.orient_land":"Land","disp.orient_port":"Port",
   "disp.fit":"Fit","disp.fit_cover":"Cover","disp.fit_contain":"Contain","disp.fit_fill":"Stretch",
+  "disp.dither":"Dither","disp.dither_fs":"Floyd‑Steinberg","disp.dither_atk":"Atkinson",
+  "disp.tone":"Color profile","disp.tone_natural":"Natural","disp.tone_vivid":"Vivid","disp.tone_crisp":"Crisp",
   "disp.load_preview":"Load preview","disp.load_screen":"Load from panel","disp.show_screen":"Show on screen",
   "disp.img_note":"Toggle Original / E‑ink 6 to compare quantization; layout guides show safe area and center.",
   "disp.hint_eink":"E‑ink 6","disp.hint_source":"Original",
@@ -2096,7 +2140,7 @@ function applyPanelOrient(orient, opts){
   PANEL_W=isPortrait()?1200:1600;
   PANEL_H=isPortrait()?1600:1200;
   document.body.classList.toggle('orient-portrait', isPortrait());
-  document.querySelectorAll('#orientSeg button').forEach(b=>{
+  document.querySelectorAll('#orientSeg button, #ovOrientSeg button').forEach(b=>{
     b.classList.toggle('on', b.dataset.orient===panelOrient);
   });
   document.querySelectorAll('.layout-guide .badge').forEach(el=>{
@@ -2115,19 +2159,32 @@ function applyPanelOrient(orient, opts){
   if(lxEl) lxEl.max=String(PANEL_W);
   if(lyEl) lyEl.max=String(PANEL_H);
   document.querySelectorAll('#layerList .layer').forEach(el=>{
+    if((el.dataset.type||'')==='image' && el.dataset.fit && typeof applyImageLayerFit==='function'){
+      applyImageLayerFit(el, el.dataset.fit);
+      return;
+    }
     const x=Math.max(0, Math.min(PANEL_W, +el.dataset.x||0));
     const y=Math.max(0, Math.min(PANEL_H, +el.dataset.y||0));
     el.dataset.x=String(x); el.dataset.y=String(y);
   });
-  /* Force Overview / last-frame remap with the new logical axes. */
-  _ovPanelKey='';
-  if(_ovPanelBmp){ try{ _ovPanelBmp.close(); }catch(_){} _ovPanelBmp=null; }
+  if(typeof bindLayerProps==='function' && typeof selectedLayer==='function'){
+    bindLayerProps(selectedLayer());
+  }
+  if(typeof renderOverviewFromBytes==='function' && typeof _ovPanelBytes!=='undefined' && _ovPanelBytes){
+    renderOverviewFromBytes(_ovPanelBytes);
+  } else {
+    /* Force Overview / last-frame remap with the new logical axes. */
+    _ovPanelKey='';
+    if(_ovPanelBmp){ try{ _ovPanelBmp.close(); }catch(_){} _ovPanelBmp=null; }
+  }
   if(persist && lsStore){
     try{ lsStore.setItem('ek410_panel_orient', panelOrient); }catch(_){}
   }
   if(typeof syncColorUI==='function') syncColorUI();
   else if(typeof redrawAll==='function') redrawAll();
-  if(typeof scheduleOverviewPanelRefresh==='function') scheduleOverviewPanelRefresh();
+  if((typeof _ovPanelBytes==='undefined' || !_ovPanelBytes) && typeof scheduleOverviewPanelRefresh==='function'){
+    scheduleOverviewPanelRefresh();
+  }
   if(!silent){
     toast(isPortrait()
       ?(lang==='zh'?'竖屏 1200×1600':'Portrait 1200×1600')
@@ -2640,70 +2697,191 @@ function mdToCanvasItems(text){
   return mdPickLayout(blocks);
 }
 function clamp8(v){ return v<0?0:v>255?255:v; }
-function redmeanDist2(r,g,b,pr,pg,pb){
-  const rm=(r+pr)/2, dr=r-pr, dg=g-pg, db=b-pb;
-  return (2+rm/256)*dr*dr + 4*dg*dg + (2+(255-rm)/256)*db*db;
+const _E6_CURVE=new Uint8Array(256);
+for(let c=0;c<256;c++){
+  let x=Math.pow(Math.min(1,Math.max(0,c/255)),0.92);
+  x=(x-0.5)*1.12+0.5;
+  _E6_CURVE[c]=clamp8(Math.floor(Math.min(1,Math.max(0,x))*255+0.5));
 }
-function nearestE6Ink(r,g,b){
-  let best=E6_INK[1], bd=1e15;
-  for(let i=0;i<E6_INK.length;i++){
-    const rgb=E6_INK[i].rgb;
-    const d=redmeanDist2(r,g,b,rgb[0],rgb[1],rgb[2]);
-    if(d<bd){ bd=d; best=E6_INK[i]; }
+function srgbToLin(c){
+  const u=c/255;
+  return u<=0.04045 ? u/12.92 : Math.pow((u+0.055)/1.055,2.4);
+}
+function rgbToOklab(r,g,b){
+  const rl=srgbToLin(r), gl=srgbToLin(g), bl=srgbToLin(b);
+  const l_=Math.cbrt(Math.max(0,0.4122214708*rl+0.5363325363*gl+0.0514459929*bl));
+  const m_=Math.cbrt(Math.max(0,0.2119034982*rl+0.6806995451*gl+0.1073969566*bl));
+  const s_=Math.cbrt(Math.max(0,0.0883024619*rl+0.2817188376*gl+0.6299787005*bl));
+  return [
+    0.2104542553*l_+0.7936177850*m_-0.0040720468*s_,
+    1.9779984951*l_-2.4285922050*m_+0.4505937099*s_,
+    0.0259040371*l_+0.7827717662*m_-0.8086757660*s_
+  ];
+}
+/** Mild curve + grey-protected chroma boost (Q8 integer match with tool & firmware). */
+function prepEinkSample(r,g,b,satBoost){
+  let pr=_E6_CURVE[clamp8(r|0)], pg=_E6_CURVE[clamp8(g|0)], pb=_E6_CURVE[clamp8(b|0)];
+  const boostQ=Math.floor((satBoost==null?0.22:satBoost)*256+0.5);
+  if(boostQ>0){
+    const hi=Math.max(pr,pg,pb), lo=Math.min(pr,pg,pb), sp=hi-lo;
+    if(sp>=24){
+      const bQ=sp>=56?boostQ:((sp-24)*boostQ)>>5;
+      const y=(pr*77+pg*150+pb*29)>>8;
+      pr=clamp8(pr+(((pr-y)*bQ)>>8));
+      pg=clamp8(pg+(((pg-y)*bQ)>>8));
+      pb=clamp8(pb+(((pb-y)*bQ)>>8));
+    }
   }
-  return best;
+  return [pr,pg,pb];
 }
-/** Mild contrast + gamma so midtone gradients use more of the 6-ink space. */
-function prepEinkSample(r,g,b){
-  const lift=(c)=>{
-    let x=c/255;
-    x=Math.pow(Math.min(1,Math.max(0,x)), 0.92); /* slight shadow lift */
-    x=(x-0.5)*1.12+0.5; /* gentle contrast */
-    return clamp8(x*255);
-  };
-  return [lift(r), lift(g), lift(b)];
+/* Neutral B/W endpoints + calibrated Spectra 6 chromatic primaries for OKLab
+ * LUT and error-diffusion targets (E6_INK remains the preview swatch palette). */
+const E6_QUANT=[
+  [15,15,15],
+  [255,255,255],
+  [251,213,3],
+  [224,28,26],
+  [31,74,189],
+  [26,137,63]
+];
+const E6_OKLAB_WC=12.0;
+const _E6_LUT_CACHE={};
+function getE6Lut(){
+  if(_E6_LUT_CACHE[0]) return _E6_LUT_CACHE[0];
+  const inkLab=E6_QUANT.map(rgb=>rgbToOklab(rgb[0],rgb[1],rgb[2]));
+  const lut=new Uint8Array(32*32*32);
+  let idx=0;
+  for(let ri=0;ri<32;ri++){
+    const rc=(ri<<3)+4;
+    for(let gi=0;gi<32;gi++){
+      const gc=(gi<<3)+4;
+      for(let bi=0;bi<32;bi++){
+        const [L,a,b]=rgbToOklab(rc,gc,(bi<<3)+4);
+        let best=1, bd=1e30;
+        for(let i=0;i<6;i++){
+          const dL=L-inkLab[i][0], da=a-inkLab[i][1], db=b-inkLab[i][2];
+          const d=dL*dL+E6_OKLAB_WC*(da*da+db*db);
+          if(d<bd){ bd=d; best=i; }
+        }
+        lut[idx++]=best;
+      }
+    }
+  }
+  const bwThresh=135000.0;
+  const res={lut, inkRef:E6_QUANT, bwThresh};
+  _E6_LUT_CACHE[0]=res;
+  return res;
+}
+function applyUnsharpMask(buf, w, h, amount){
+  if(!amount || w<3 || h<3) return;
+  const n=w*h*3;
+  const tmp=new Float32Array(n);
+  for(let y=0;y<h;y++){
+    const row=y*w*3;
+    for(let x=0;x<w;x++){
+      const xm=x>0?x-1:0, xp=x+1<w?x+1:w-1;
+      const p=row+x*3, pm=row+xm*3, pp=row+xp*3;
+      tmp[p]  =(buf[pm]  +2*buf[p]  +buf[pp]  )*0.25;
+      tmp[p+1]=(buf[pm+1]+2*buf[p+1]+buf[pp+1])*0.25;
+      tmp[p+2]=(buf[pm+2]+2*buf[p+2]+buf[pp+2])*0.25;
+    }
+  }
+  const stride=w*3;
+  for(let y=0;y<h;y++){
+    const ym=y>0?y-1:0, yp=y+1<h?y+1:h-1;
+    const row=y*stride, r0=ym*stride, r2=yp*stride;
+    for(let i=0;i<stride;i++){
+      const blur=(tmp[r0+i]+2*tmp[row+i]+tmp[r2+i])*0.25;
+      buf[row+i]=clamp8(buf[row+i]+(buf[row+i]-blur)*amount);
+    }
+  }
 }
 /**
- * SoftAP / console dither — same as 1.3.11: lift, nearest of six inks,
- * serpentine Floyd–Steinberg. No grey lock and no paper-white floor: those
- * rules (spread 32 / white-from 205) turned cream fur and light backgrounds
- * into grey blotches and flat white. URL decode on the device still uses the
- * firmware grey path in img_dither.c.
+ * Chroma-weighted OKLab E-ink dither with calibrated neutral-endpoint ink targets
+ * and luminance/chroma damped error diffusion (no hard grey seam in photo modes).
  */
-function ditherE6Buffer(buf, w, h, onPixel){
-  const softCap=210;
-  const soft=(e)=>{
-    if(e>softCap) return softCap;
-    if(e<-softCap) return -softCap;
-    return e;
+function ditherE6Buffer(buf, w, h, onPixel, opts){
+  const algo=(opts&&opts.algo)==='atkinson'?'atkinson':'fs';
+  const tone=(opts&&opts.tone)||'natural';
+  const satBoost=(tone==='vivid')?0.40:(tone==='crisp'?0.12:0.22);
+  const sharpAmt=(tone==='vivid')?0.35:(tone==='crisp'?0.50:0);
+  const nSpread=(tone==='crisp')?24:-1;
+  const whiteFrom=(tone==='crisp')?218:256;
+  const errDamp=(algo==='atkinson')?1.0:(tone==='crisp'?0.88:0.92);
+  const chromDamp=(algo==='atkinson')
+    ? (tone==='vivid'?0.82:(tone==='crisp'?0.72:0.78))
+    : (tone==='vivid'?0.82:(tone==='crisp'?0.70:0.75));
+  if(sharpAmt>0) applyUnsharpMask(buf,w,h,sharpAmt);
+
+  const tbl=getE6Lut();
+  const lut=tbl.lut, inkRef=tbl.inkRef, bwThresh=tbl.bwThresh;
+  const total=w*h;
+  const srcPrep=new Uint8Array(total*3);
+  const isGrey=nSpread>=0?new Uint8Array(total):null;
+  for(let i=0,p=0;i<total;i++,p+=3){
+    const prgb=prepEinkSample(buf[p],buf[p+1],buf[p+2],satBoost);
+    srcPrep[p]=prgb[0]; srcPrep[p+1]=prgb[1]; srcPrep[p+2]=prgb[2];
+    if(isGrey){
+      const sp=Math.max(prgb[0],prgb[1],prgb[2])-Math.min(prgb[0],prgb[1],prgb[2]);
+      if(sp<=nSpread) isGrey[i]=1;
+    }
+  }
+
+  const err=new Float32Array(total*3);
+  const softCap=180;
+  const soft=(e)=>e>softCap?softCap:(e<-softCap?-softCap:e);
+  const addErr=(xx,yy,er,eg,eb,frac)=>{
+    if(xx<0||yy<0||xx>=w||yy>=h) return;
+    const q=(yy*w+xx)*3;
+    err[q]+=er*frac; err[q+1]+=eg*frac; err[q+2]+=eb*frac;
   };
   for(let y=0;y<h;y++){
     const ltr=(y%2)===0;
+    const dir=ltr?1:-1;
     for(let xi=0;xi<w;xi++){
       const x=ltr?xi:(w-1-xi);
-      const p=(y*w+x)*3;
-      let r=buf[p], g=buf[p+1], b=buf[p+2];
-      [r,g,b]=prepEinkSample(r,g,b);
-      const ink=nearestE6Ink(r,g,b);
-      const [br,bg,bb]=ink.rgb;
-      onPixel(x,y,ink);
-      let er=soft(r-br), eg=soft(g-bg), eb=soft(b-bb);
-      const diffuse=(xx,yy,w16)=>{
-        if(xx<0||yy<0||xx>=w||yy>=h) return;
-        const q=(yy*w+xx)*3;
-        buf[q]=clamp8(buf[q]+er*w16/16);
-        buf[q+1]=clamp8(buf[q+1]+eg*w16/16);
-        buf[q+2]=clamp8(buf[q+2]+eb*w16/16);
-      };
-      if(ltr){
-        diffuse(x+1,y,7); diffuse(x-1,y+1,3); diffuse(x,y+1,5); diffuse(x+1,y+1,1);
+      const idxPix=y*w+x;
+      const p=idxPix*3;
+      const sr=srcPrep[p], sg=srcPrep[p+1], sb=srcPrep[p+2];
+      const r=clamp8(sr+err[p]), g=clamp8(sg+err[p+1]), b=clamp8(sb+err[p+2]);
+      let inkIdx, er, eg, eb;
+      if(isGrey&&isGrey[idxPix]){
+        if((sr+sg+sb)/3>=whiteFrom){
+          inkIdx=1; er=eg=eb=0;
+        } else {
+          inkIdx=((r*299+g*587+b*114)>=bwThresh)?1:0;
+          const ref=inkRef[inkIdx];
+          const dr=(r-ref[0])*errDamp, dg=(g-ref[1])*errDamp, db=(b-ref[2])*errDamp;
+          const ey=0.299*dr+0.587*dg+0.114*db;
+          er=soft(ey+(dr-ey)*chromDamp); eg=soft(ey+(dg-ey)*chromDamp); eb=soft(ey+(db-ey)*chromDamp);
+        }
       } else {
-        diffuse(x-1,y,7); diffuse(x+1,y+1,3); diffuse(x,y+1,5); diffuse(x-1,y+1,1);
+        const li=(((r|0)>>3)<<10)|(((g|0)>>3)<<5)|((b|0)>>3);
+        inkIdx=lut[li];
+        const ref=inkRef[inkIdx];
+        const dr=(r-ref[0])*errDamp, dg=(g-ref[1])*errDamp, db=(b-ref[2])*errDamp;
+        const ey=0.299*dr+0.587*dg+0.114*db;
+        er=soft(ey+(dr-ey)*chromDamp); eg=soft(ey+(dg-ey)*chromDamp); eb=soft(ey+(db-ey)*chromDamp);
+      }
+      onPixel(x,y,E6_INK[inkIdx]);
+      if(algo==='atkinson'){
+        const k=0.125;
+        addErr(x+dir,y,er,eg,eb,k);
+        addErr(x+2*dir,y,er,eg,eb,k);
+        addErr(x-dir,y+1,er,eg,eb,k);
+        addErr(x,y+1,er,eg,eb,k);
+        addErr(x+dir,y+1,er,eg,eb,k);
+        addErr(x,y+2,er,eg,eb,k);
+      } else {
+        addErr(x+dir,y,er,eg,eb,7/16);
+        addErr(x-dir,y+1,er,eg,eb,3/16);
+        addErr(x,y+1,er,eg,eb,5/16);
+        addErr(x+dir,y+1,er,eg,eb,1/16);
       }
     }
   }
 }
-function quantizeCanvas(src){
+function quantizeCanvas(src, opts){
   const w=src.width,h=src.height;
   const out=document.createElement('canvas'); out.width=w; out.height=h;
   const sctx=src.getContext('2d',{willReadFrequently:true}), octx=out.getContext('2d');
@@ -2716,7 +2894,7 @@ function quantizeCanvas(src){
   ditherE6Buffer(buf,w,h,(x,y,ink)=>{
     const oi=(y*w+x)*4, rgb=ink.rgb;
     d[oi]=rgb[0]; d[oi+1]=rgb[1]; d[oi+2]=rgb[2]; d[oi+3]=255;
-  });
+  },opts);
   octx.putImageData(dst,0,0);
   return out;
 }
@@ -2724,12 +2902,12 @@ function quantizeCanvas(src){
  * E-ink preview must dither at full panel size then downscale.
  * Dithering the 800×600 stage canvas makes FS grain look muddy vs the real panel.
  */
-function blitEinkPreview(dstCanvas, paintFull /* (ctx1600) => void */){
+function blitEinkPreview(dstCanvas, paintFull /* (ctx1600) => void */, opts){
   const off=document.createElement('canvas');
   off.width=PANEL_W; off.height=PANEL_H;
   const octx=off.getContext('2d',{willReadFrequently:true});
   paintFull(octx);
-  const q=quantizeCanvas(off);
+  const q=quantizeCanvas(off,opts);
   const ctx=dstCanvas.getContext('2d');
   ctx.clearRect(0,0,dstCanvas.width,dstCanvas.height);
   ctx.imageSmoothingEnabled=true;
@@ -2739,10 +2917,10 @@ function blitEinkPreview(dstCanvas, paintFull /* (ctx1600) => void */){
 
 let colorMode='eink'; /* source | eink */
 let layoutGuideOn=false;
-/* Contain by default: the whole picture, with white bands where its shape
- * differs from the panel's. Cover (the default until 1.3.11) cropped every
- * picture that was not 4:3 — most phone photos. */
-let imgFit='contain';
+/* Cover by default: fill the 4:3 panel edge-to-edge cleanly. */
+let imgFit='cover';
+let imgDither='fs';
+let imgTone='natural';
 let imgBitmap=null;
 
 function syncGuideUI(){
@@ -2768,7 +2946,7 @@ function syncColorUI(){
   if(md) md.textContent=t('disp.stage_md', String(PANEL_W), String(PANEL_H), label);
   if(typeof redrawActive==='function') redrawActive();
 }
-document.querySelectorAll('#orientSeg button').forEach(b=>{
+document.querySelectorAll('#orientSeg button, #ovOrientSeg button').forEach(b=>{
   b.addEventListener('click',()=>{
     if(b.dataset.orient===panelOrient) return;
     applyPanelOrient(b.dataset.orient);
@@ -2786,6 +2964,13 @@ function layerInk(color,eink){
   return E6_SWATCH[color]||'#090e17';
 }
 const edBitmaps={}; /* layerId → ImageBitmap */
+const _edDitherCache={}; /* layerId → {key, canvas, vx, vy} */
+let _edImgRev=0;
+function einkHexForName(color){
+  const map={black:0,white:1,yellow:2,red:3,blue:4,green:5};
+  const i=map[color];
+  return EINK_HEX[i!=null?i:1];
+}
 /** Panel font cell is 8×16 (CJK 16×16); firmware text.scale is 1..13. */
 function layerTextScale(el){
   const sc=+el.dataset.scale;
@@ -2814,8 +2999,33 @@ function layerTextWidth(el){
 function layerImageSize(el){
   const bmp=edBitmaps[el.dataset.id];
   const w=+el.dataset.size||400;
+  if((el.dataset.fit||'')==='fill' && (+el.dataset.h||0)>0){
+    return {w, h:Math.round(+el.dataset.h)};
+  }
   const ratio=bmp ? (bmp.height/Math.max(1,bmp.width)) : (3/4);
   return {w, h:Math.round(w*ratio)};
+}
+function applyImageLayerFit(el, fit){
+  if(!el || (el.dataset.type||'')!=='image') return;
+  const bmp=edBitmaps[el.dataset.id];
+  const iw=bmp ? Math.max(1,bmp.width) : 4;
+  const ih=bmp ? Math.max(1,bmp.height) : 3;
+  let dw, dh, dx, dy;
+  if(fit==='fill'){
+    dw=PANEL_W; dh=PANEL_H; dx=0; dy=0;
+    el.dataset.h=String(dh);
+  } else {
+    const s=(fit==='contain') ? Math.min(PANEL_W/iw, PANEL_H/ih) : Math.max(PANEL_W/iw, PANEL_H/ih);
+    dw=Math.max(1, Math.round(iw*s));
+    dh=Math.max(1, Math.round(ih*s));
+    dx=Math.round((PANEL_W-dw)/2);
+    dy=Math.round((PANEL_H-dh)/2);
+    delete el.dataset.h;
+  }
+  el.dataset.fit=fit;
+  el.dataset.size=String(dw);
+  el.dataset.x=String(dx);
+  el.dataset.y=String(dy);
 }
 function layerRectSize(el){
   return {
@@ -2929,8 +3139,37 @@ function mdBgCss(){
 function mdFgCss(){
   return E6_SWATCH[mdTextColor] || E6_SWATCH.black || '#090e17';
 }
+function getDitheredLayer(el, dim){
+  const id=el.dataset.id||'';
+  const bmp=edBitmaps[id];
+  if(!bmp) return null;
+  const x=+el.dataset.x||0, y=+el.dataset.y||0;
+  const x0=Math.max(0, Math.floor(x)), y0=Math.max(0, Math.floor(y));
+  const x1=Math.min(PANEL_W, Math.ceil(x+dim.w)), y1=Math.min(PANEL_H, Math.ceil(y+dim.h));
+  const vw=x1-x0, vh=y1-y0;
+  if(vw<=0 || vh<=0) return null;
+  const algo=el.dataset.dither||'fs';
+  const tone=el.dataset.tone||'natural';
+  const rev=el.dataset.imgRev||'0';
+  const key=[id,rev,algo,tone,x,y,dim.w,dim.h,x0,y0,vw,vh].join('|');
+  const prev=_edDitherCache[id];
+  if(prev && prev.key===key) return prev;
+  const off=document.createElement('canvas');
+  off.width=vw; off.height=vh;
+  const octx=off.getContext('2d',{willReadFrequently:true});
+  octx.fillStyle=einkHexForName(edCanvasBg);
+  octx.fillRect(0,0,vw,vh);
+  octx.imageSmoothingEnabled=true;
+  octx.imageSmoothingQuality='high';
+  octx.drawImage(bmp, x-x0, y-y0, dim.w, dim.h);
+  const q=quantizeCanvas(off, {algo, tone});
+  const entry={key, canvas:q, vx:x0, vy:y0};
+  _edDitherCache[id]=entry;
+  return entry;
+}
 function drawEditorScene(ctx,w,h,eink){
-  ctx.fillStyle=editorBgCss(); ctx.fillRect(0,0,w,h);
+  ctx.fillStyle=eink?einkHexForName(edCanvasBg):editorBgCss();
+  ctx.fillRect(0,0,w,h);
   const sx=w/PANEL_W, sy=h/PANEL_H;
   const list=$('layerList');
   if(!list) return;
@@ -2943,8 +3182,17 @@ function drawEditorScene(ctx,w,h,eink){
       const dim=layerImageSize(el);
       const dw=dim.w*sx, dh=dim.h*sy;
       const bmp=edBitmaps[el.dataset.id];
-      if(bmp) ctx.drawImage(bmp, x, y, dw, dh);
-      else {
+      if(eink && bmp && w===PANEL_W && h===PANEL_H){
+        const dl=getDitheredLayer(el, dim);
+        if(dl){
+          ctx.imageSmoothingEnabled=false;
+          ctx.drawImage(dl.canvas, dl.vx, dl.vy);
+        }
+      } else if(bmp) {
+        ctx.imageSmoothingEnabled=true;
+        ctx.imageSmoothingQuality='high';
+        ctx.drawImage(bmp, x, y, dw, dh);
+      } else {
         ctx.fillStyle='#e5e7eb'; ctx.fillRect(x,y,dw,dh);
         ctx.strokeStyle=ink; ctx.strokeRect(x,y,dw,dh);
       }
@@ -3026,14 +3274,16 @@ function applyCornerResize(el, handle, lx, ly, start){
     el.dataset.size=String(s);
   } else if(type==='image'){
     const ratio=start.ratio||(3/4);
-    let nw=Math.max(80, Math.min(PANEL_W, Math.round(w)));
+    let nw=Math.max(80, Math.round(w));
     let nh=Math.round(nw*ratio);
     if(handle.indexOf('n')>=0) top=bottom-nh;
     else top=b.y;
     if(handle.indexOf('w')>=0) left=right-nw;
     else left=b.x;
-    el.dataset.x=String(Math.max(0, Math.round(left)));
-    el.dataset.y=String(Math.max(0, Math.round(top)));
+    delete el.dataset.fit;
+    delete el.dataset.h;
+    el.dataset.x=String(Math.round(left));
+    el.dataset.y=String(Math.round(top));
     el.dataset.size=String(nw);
   } else if(type==='rect'){
     const nw=Math.max(20, Math.min(PANEL_W, Math.round(w)));
@@ -3062,9 +3312,13 @@ function redrawEditor(){
   if(colorMode==='source'){
     drawEditorScene(ctx,c.width,c.height,false);
   } else {
-    blitEinkPreview(c, (octx)=>{
-      drawEditorScene(octx, PANEL_W, PANEL_H, false);
-    });
+    const off=document.createElement('canvas');
+    off.width=PANEL_W; off.height=PANEL_H;
+    drawEditorScene(off.getContext('2d'), PANEL_W, PANEL_H, true);
+    ctx.clearRect(0,0,c.width,c.height);
+    ctx.imageSmoothingEnabled=true;
+    ctx.imageSmoothingQuality='high';
+    ctx.drawImage(off,0,0,c.width,c.height);
   }
   drawLayerSelection(ctx, c.width, c.height);
 }
@@ -3087,7 +3341,7 @@ function paintImageStage(ctx, w, h){
     ctx.fillStyle='#555';
     ctx.fillText(t('img.demo_sub'), 120*sx, 290*sy);
   } else if(w===PANEL_W && h===PANEL_H){
-    fitDrawImage(ctx, imgBitmap, imgFit||'contain');
+    fitDrawImage(ctx, imgBitmap, imgFit||'cover');
   } else {
     const iw=imgBitmap.width, ih=imgBitmap.height;
     let dw,dh,dx,dy;
@@ -3105,7 +3359,7 @@ function paintImageStage(ctx, w, h){
 function drawImagePreview(){
   const c=$('imgPv'); if(!c) return;
   if(colorMode==='eink'){
-    blitEinkPreview(c, (octx)=>paintImageStage(octx, PANEL_W, PANEL_H));
+    blitEinkPreview(c, (octx)=>paintImageStage(octx, PANEL_W, PANEL_H), {algo:imgDither, tone:imgTone});
     return;
   }
   const ctx=c.getContext('2d');
@@ -3257,6 +3511,14 @@ function bindLayerProps(el){
   if(fieldContent) fieldContent.hidden=type==='rect'||type==='image';
   if(fieldImage) fieldImage.hidden=type!=='image';
   if(rowColor) rowColor.hidden=type==='image';
+  if(type==='image'){
+    const fit=el.dataset.fit||'';
+    const dither=el.dataset.dither||'fs';
+    const tone=el.dataset.tone||'natural';
+    document.querySelectorAll('#edImgFitPills button').forEach(b=>b.classList.toggle('on', b.dataset.fit===fit));
+    document.querySelectorAll('#edImgDitherPills button').forEach(b=>b.classList.toggle('on', b.dataset.dither===dither));
+    document.querySelectorAll('#edImgTonePills button').forEach(b=>b.classList.toggle('on', b.dataset.tone===tone));
+  }
   if(content && type!=='rect' && type!=='image'){
     content.value=el.dataset.content||'';
     content.placeholder=type==='qr'?t('ed.qr_url'):t('ed.content');
@@ -3267,6 +3529,8 @@ function bindLayerProps(el){
     s.value=v;
     const out=$(valId); if(out) out.textContent=fmt?fmt(v):String(v);
   };
+  if($('layerX')){ $('layerX').min=type==='image'?String(-PANEL_W):'0'; $('layerX').max=String(PANEL_W); }
+  if($('layerY')){ $('layerY').min=type==='image'?String(-PANEL_H):'0'; $('layerY').max=String(PANEL_H); }
   setSlider('layerX','layerXVal', +el.dataset.x||0);
   setSlider('layerY','layerYVal', +el.dataset.y||0);
   if(rowSize){
@@ -3286,8 +3550,9 @@ function bindLayerProps(el){
           sizeEl.min=40; sizeEl.max=400; sizeEl.step=1;
           setSlider('layerSize','layerSizeVal', +el.dataset.size||160);
         } else {
-          sizeEl.min=80; sizeEl.max=PANEL_W; sizeEl.step=1;
-          setSlider('layerSize','layerSizeVal', +el.dataset.size||400);
+          const curSz=+el.dataset.size||400;
+          sizeEl.min=80; sizeEl.max=Math.max(PANEL_W, curSz); sizeEl.step=1;
+          setSlider('layerSize','layerSizeVal', curSz);
         }
       }
     }
@@ -3307,18 +3572,19 @@ function bindLayerClicks(){
 }
 function syncLayerFromFields(){
   const el=selectedLayer(); if(!el) return;
+  const type=el.dataset.type||'text';
   const content=$('layerContent');
-  if(content && el.dataset.type!=='rect'){
+  if(content && type!=='rect' && type!=='image'){
     el.dataset.content=content.value;
     const sm=el.querySelector('small');
     if(sm){
       const v=content.value.trim();
-      sm.textContent=el.dataset.type==='qr'
+      sm.textContent=type==='qr'
         ? (v.replace(/^https?:\/\//,'').slice(0,28)||'QR')
         : (v.slice(0,28)||t('ed.text'));
     }
   }
-  if($('layerColor')){
+  if($('layerColor') && type!=='image'){
     el.dataset.color=$('layerColor').value;
     const sw=el.querySelector('.swatch');
     if(sw) sw.style.background=E6_SWATCH[el.dataset.color]||'#090e17';
@@ -3333,7 +3599,7 @@ function syncLayerFromFields(){
   }
   if($('layerSize')){
     const v=$('layerSize').value;
-    if(el.dataset.type==='text'){
+    if(type==='text'){
       const sc=Math.max(1, Math.min(13, Math.round(+v)||3));
       el.dataset.scale=String(sc);
       el.dataset.size=String(16*sc); /* keep legacy size in sync */
@@ -3342,6 +3608,11 @@ function syncLayerFromFields(){
       el.dataset.size=v;
       if($('layerSizeVal')) $('layerSizeVal').textContent=v;
     }
+  }
+  if(type==='image'){
+    delete el.dataset.fit;
+    delete el.dataset.h;
+    document.querySelectorAll('#edImgFitPills button').forEach(b=>b.classList.remove('on'));
   }
   redrawEditor();
 }
@@ -3383,6 +3654,7 @@ if($('btnLayerDel')) $('btnLayerDel').onclick=()=>{
   if(el.dataset.type==='image' && edBitmaps[el.dataset.id]){
     try{ edBitmaps[el.dataset.id].close(); }catch(e){}
     delete edBitmaps[el.dataset.id];
+    delete _edDitherCache[el.dataset.id];
   }
   el.remove();
   selectLayer(next||null);
@@ -3433,8 +3705,11 @@ async function pickImageForLayer(existingEl){
       const bmp=await createImageBitmap(f);
       if(existingEl){
         if(edBitmaps[existingEl.dataset.id]) try{ edBitmaps[existingEl.dataset.id].close(); }catch(e){}
+        delete _edDitherCache[existingEl.dataset.id];
         edBitmaps[existingEl.dataset.id]=bmp;
         existingEl.dataset.content=f.name;
+        existingEl.dataset.imgRev=String(++_edImgRev);
+        if(existingEl.dataset.fit) applyImageLayerFit(existingEl, existingEl.dataset.fit);
         const sm=existingEl.querySelector('small');
         if(sm) sm.textContent=f.name.slice(0,28);
         const sw=existingEl.querySelector('.swatch');
@@ -3455,6 +3730,10 @@ async function pickImageForLayer(existingEl){
         label:t('ed.image'), sub:f.name.slice(0,28),
         swatchHtml:`<i class="swatch" style="background:center/cover url(${thumb})"></i>`
       }, id);
+      btn.dataset.dither='fs';
+      btn.dataset.tone='natural';
+      btn.dataset.fit='';
+      btn.dataset.imgRev=String(++_edImgRev);
       insertLayerEl(btn);
       toast(t('toast.layer_add', t('ed.image')));
     }catch(err){
@@ -3599,8 +3878,16 @@ function cursorForHandle(id){
       return;
     }
     let nx=Math.round(lx-drag.ox), ny=Math.round(ly-drag.oy);
-    nx=Math.max(0, Math.min(PANEL_W, nx));
-    ny=Math.max(0, Math.min(PANEL_H, ny));
+    if((drag.el.dataset.type||'')==='image'){
+      const dim=layerImageSize(drag.el);
+      nx=Math.max(-dim.w+80, Math.min(PANEL_W-40, nx));
+      ny=Math.max(-dim.h+80, Math.min(PANEL_H-40, ny));
+      delete drag.el.dataset.fit;
+      delete drag.el.dataset.h;
+    } else {
+      nx=Math.max(0, Math.min(PANEL_W, nx));
+      ny=Math.max(0, Math.min(PANEL_H, ny));
+    }
     drag.el.dataset.x=nx;
     drag.el.dataset.y=ny;
     if($('layerX')){ $('layerX').value=nx; if($('layerXVal')) $('layerXVal').textContent=String(nx); }
@@ -3631,6 +3918,42 @@ document.querySelectorAll('#fitPills button').forEach(b=>{
     imgFit=b.dataset.fit; drawImagePreview();
   });
 });
+document.querySelectorAll('#ditherPills button').forEach(b=>{
+  b.addEventListener('click',()=>{
+    document.querySelectorAll('#ditherPills button').forEach(x=>x.classList.toggle('on',x===b));
+    imgDither=b.dataset.dither; drawImagePreview();
+  });
+});
+document.querySelectorAll('#tonePills button').forEach(b=>{
+  b.addEventListener('click',()=>{
+    document.querySelectorAll('#tonePills button').forEach(x=>x.classList.toggle('on',x===b));
+    imgTone=b.dataset.tone; drawImagePreview();
+  });
+});
+document.querySelectorAll('#edImgFitPills button').forEach(b=>{
+  b.addEventListener('click',()=>{
+    const el=selectedLayer(); if(!el || (el.dataset.type||'')!=='image') return;
+    applyImageLayerFit(el, b.dataset.fit);
+    bindLayerProps(el);
+    redrawEditor();
+  });
+});
+document.querySelectorAll('#edImgDitherPills button').forEach(b=>{
+  b.addEventListener('click',()=>{
+    const el=selectedLayer(); if(!el || (el.dataset.type||'')!=='image') return;
+    el.dataset.dither=b.dataset.dither||'fs';
+    bindLayerProps(el);
+    redrawEditor();
+  });
+});
+document.querySelectorAll('#edImgTonePills button').forEach(b=>{
+  b.addEventListener('click',()=>{
+    const el=selectedLayer(); if(!el || (el.dataset.type||'')!=='image') return;
+    el.dataset.tone=b.dataset.tone||'natural';
+    bindLayerProps(el);
+    redrawEditor();
+  });
+});
 let _urlPreviewSrc='';
 let mqttUiBusy=false;
 function syncImgPushGate(){
@@ -3650,7 +3973,7 @@ function setMqttBusyUi(on, title, sub){
       const sb=$('mqttBusySub');
       const hn=$('mqttBusyHint');
       if(tit) tit.textContent=title||t('toast.mqtt_busy_title');
-      if(sb) sb.textContent=sub||t('toast.mqtt_busy_sub');
+      if(sb) sb.textContent=sub||t(softapKnownUp?'toast.mqtt_busy_sub':'toast.mqtt_busy_sub_lan');
       if(hn) hn.textContent=t('toast.mqtt_busy_hint');
     }
   }
@@ -3735,15 +4058,19 @@ function setOverviewPanelEmpty(msg){
 }
 /* Single-flight lastFrame download — SoftAP httpd cannot serve two 960KB streams. */
 let _lfFetchTail=Promise.resolve();
+let _lfActiveCtrl=null;
+let _uploadInFlight=false;
 async function fetchLastFrameBytes(){
+  if(_uploadInFlight) throw new Error('upload in flight');
   const run=async()=>{
     let lastErr=null;
     for(let attempt=0; attempt<3; attempt++){
+      if(_uploadInFlight) throw new Error('upload in flight');
+      const ctrl=new AbortController();
+      const to=setTimeout(()=>ctrl.abort(), 45000);
+      _lfActiveCtrl=ctrl;
       try{
-        const ctrl=new AbortController();
-        const to=setTimeout(()=>ctrl.abort(), 45000);
         const res=await fetch('/api/v1/display/lastFrame?_='+Date.now(),{signal:ctrl.signal,cache:'no-store'});
-        clearTimeout(to);
         const ct=(res.headers.get('content-type')||'').toLowerCase();
         if(res.status===503 || (ct.includes('json') && res.status>=400)){
           lastErr=new Error('last frame busy');
@@ -3756,7 +4083,11 @@ async function fetchLastFrameBytes(){
         return new Uint8Array(ab);
       }catch(e){
         lastErr=e;
+        if(_uploadInFlight) break;
         if(attempt<2) await new Promise(r=>setTimeout(r, 700+attempt*500));
+      }finally{
+        clearTimeout(to);
+        if(_lfActiveCtrl===ctrl) _lfActiveCtrl=null;
       }
     }
     const msg=(lastErr&&lastErr.name==='AbortError')?'timeout':(lastErr&&lastErr.message)||'Failed to fetch';
@@ -3771,6 +4102,7 @@ let _ovPanelKey='';
 let _ovPanelPollTimer=0;
 let _ovPanelGen=0;
 let _ovPanelBmp=null; /* ImageBitmap — redraw when overview is shown again */
+let _ovPanelBytes=null; /* cached 960KB frame for instant orient switch */
 
 function paintOverviewCanvas(bmp){
   const cv=$('ovPanelCanvas');
@@ -3790,6 +4122,23 @@ function scheduleOverviewCanvasPaint(){
     });
   });
 }
+async function renderOverviewFromBytes(bytes){
+  if(!bytes) return;
+  const gen=_ovPanelGen;
+  const id=nativeFrameToImageData(bytes);
+  const off=document.createElement('canvas');
+  off.width=PANEL_W; off.height=PANEL_H;
+  off.getContext('2d').putImageData(id,0,0);
+  const bmp=await createImageBitmap(off);
+  if(gen!==_ovPanelGen){
+    try{ bmp.close(); }catch(_){}
+    return;
+  }
+  if(_ovPanelBmp){ try{ _ovPanelBmp.close(); }catch(_){} }
+  _ovPanelBmp=bmp;
+  paintOverviewCanvas(bmp);
+  scheduleOverviewCanvasPaint();
+}
 /** Draw last panel frame into Overview (not Display editor preview). */
 async function loadOverviewPanel(quiet, force){
   const gen=++_ovPanelGen;
@@ -3799,6 +4148,7 @@ async function loadOverviewPanel(quiet, force){
     if(gen!==_ovPanelGen) return false;
     if(!meta||!meta.present){
       _ovPanelKey='';
+      _ovPanelBytes=null;
       if(_ovPanelBmp){ try{ _ovPanelBmp.close(); }catch(_){ } _ovPanelBmp=null; }
       setOverviewPanelEmpty();
       if(!quiet) toast(t('toast.last_frame_none'));
@@ -3817,19 +4167,9 @@ async function loadOverviewPanel(quiet, force){
     }
     const bytes=await fetchLastFrameBytes();
     if(gen!==_ovPanelGen) return false;
-    const id=nativeFrameToImageData(bytes);
-    const off=document.createElement('canvas');
-    off.width=PANEL_W; off.height=PANEL_H;
-    off.getContext('2d').putImageData(id,0,0);
-    const bmp=await createImageBitmap(off);
-    if(gen!==_ovPanelGen){
-      try{ bmp.close(); }catch(_){}
-      return false;
-    }
-    if(_ovPanelBmp){ try{ _ovPanelBmp.close(); }catch(_){} }
-    _ovPanelBmp=bmp;
-    paintOverviewCanvas(bmp);
-    scheduleOverviewCanvasPaint();
+    _ovPanelBytes=bytes;
+    await renderOverviewFromBytes(bytes);
+    if(gen!==_ovPanelGen) return false;
     const m=$('ovPanelMeta');
     if(m){
       const src=meta.source||'panel';
@@ -3849,7 +4189,7 @@ async function loadOverviewPanel(quiet, force){
 function armOverviewPanelPoll(){
   if(_ovPanelPollTimer) clearInterval(_ovPanelPollTimer);
   _ovPanelPollTimer=setInterval(()=>{
-    if(document.hidden) return;
+    if(document.hidden || _uploadInFlight) return;
     const page=$('page-overview');
     if(page && page.hidden) return;
     loadOverviewPanel(true, false);
@@ -3968,12 +4308,17 @@ if($('btnOvRefreshPanel')) $('btnOvRefreshPanel').onclick=async()=>{
   }
   finally{ busy($('btnOvRefreshPanel'),0); }
 };
+let _ovRefreshTimers=[];
 function scheduleOverviewPanelRefresh(){
-  /* uploadFrame commits lastfrm before HTTP returns; canvas/text need longer. */
-  const kick=()=>{ _ovPanelKey=''; loadOverviewPanel(true, true); };
-  setTimeout(kick, 1500);
-  setTimeout(kick, 8000);
-  setTimeout(kick, 22000);
+  while(_ovRefreshTimers.length) clearTimeout(_ovRefreshTimers.pop());
+  /* Tab activation already calls loadOverviewPanel(); avoid background 960KB
+   * downloads while #page-overview is hidden, and let meta seq:crc32 dedup. */
+  const kick=()=>{
+    const page=$('page-overview');
+    if(document.hidden || (page && page.hidden)) return;
+    loadOverviewPanel(true, false);
+  };
+  _ovRefreshTimers.push(setTimeout(kick, 1500), setTimeout(kick, 8000));
 }
 if($('imgUrl')){
   $('imgUrl').addEventListener('input',()=>{
@@ -4214,7 +4559,7 @@ function applySoftApUi(up, opts){
 }
 function armInfoPoll(){
   if(infoPollTimer) clearInterval(infoPollTimer);
-  infoPollTimer=setInterval(()=>{ loadInfo(); }, softapKnownUp?3000:15000);
+  infoPollTimer=setInterval(()=>{ if(!_uploadInFlight) loadInfo(); }, softapKnownUp?3000:15000);
 }
 function fmtUptime(sec){
   const s=Math.max(0, Math.floor(+sec||0));
@@ -4637,7 +4982,7 @@ async function waitMqttOutcome(timeoutMs, absoluteDeadline){
     toast((t('toast.mqtt_wait_progress')||t('toast.mqtt_wait')).replace('{0}', String(sec)), 3200);
     lastToastAt=Date.now();
   };
-  if(!mqttUiBusy) setMqttBusyUi(true, t('toast.mqtt_busy_title'), t('toast.mqtt_busy_sub'));
+  if(!mqttUiBusy) setMqttBusyUi(true, t('toast.mqtt_busy_title'), t(softapKnownUp?'toast.mqtt_busy_sub':'toast.mqtt_busy_sub_lan'));
   progressToast();
   while(Date.now()<deadline){
     if(Date.now()-lastToastAt>=2200) progressToast();
@@ -4701,7 +5046,7 @@ if($('btnMqttSave')) $('btnMqttSave').onclick=async()=>{
     /* Payload inside try so oversize CA still hits finally (re-enable button). */
     submitted=mqttPayload();
     wasDirty=mqttFormIsDirty();
-    setMqttBusyUi(true, softapKnownUp?t('toast.mqtt_softap_connect'):t('toast.mqtt_busy_title'), t('toast.mqtt_busy_sub'));
+    setMqttBusyUi(true, softapKnownUp?t('toast.mqtt_softap_connect'):t('toast.mqtt_busy_title'), t(softapKnownUp?'toast.mqtt_busy_sub':'toast.mqtt_busy_sub_lan'));
     if(softapKnownUp) toast(t('toast.mqtt_softap_pause'), 4000);
     const b=budgetSignal(deadline);
     let r=null;
@@ -4752,7 +5097,7 @@ if($('btnMqttTest')) $('btnMqttTest').onclick=async()=>{
   try{
     submitted=mqttPayload();
     wasDirty=mqttFormIsDirty();
-    setMqttBusyUi(true, t('toast.mqtt_test'), t('toast.mqtt_busy_sub'));
+    setMqttBusyUi(true, t('toast.mqtt_test'), t(softapKnownUp?'toast.mqtt_busy_sub':'toast.mqtt_busy_sub_lan'));
     toast(t('toast.mqtt_test'), 4000);
     /* —— SoftAP: save may pause the page; never treat that as “unknown”. —— */
     if(softapKnownUp){
@@ -4824,7 +5169,20 @@ if($('btnMqttTest')) $('btnMqttTest').onclick=async()=>{
       return;
     }
 
-    /* —— LAN: same as SoftAP — save then poll getDevInfo (no sync testMqtt). —— */
+    /* —— LAN: fast-path when clean & already online; otherwise save + poll. —— */
+    if(!wasDirty){
+      try{
+        const b0=budgetSignal(Math.min(deadline, Date.now()+5000));
+        try{
+          const i0=await get('/api/v1/system/getDevInfo',{signal:b0.signal});
+          if(i0.mqttConnected){
+            toast(t('toast.mqtt_ok'), 4000);
+            loadInfo(); loadCfg();
+            return;
+          }
+        }finally{ b0.clear(); }
+      }catch(e){}
+    }
     const bSave=budgetSignal(deadline);
     let saved;
     try{
@@ -5060,12 +5418,7 @@ if($('btnFactory')) $('btnFactory').onclick=async()=>{
 
 /* Image → dither → uploadFrame (Image mode only; never touch MD/Editor state) */
 const FRAME_BYTES=960000;
-function ditherToFrame(imgData){
-  const w=imgData.width,h=imgData.height,src=imgData.data;
-  const buf=new Float32Array(w*h*3);
-  for(let i=0,p=0;i<src.length;i+=4,p+=3){ buf[p]=src[i];buf[p+1]=src[i+1];buf[p+2]=src[i+2]; }
-  const codes=new Uint8Array(w*h);
-  ditherE6Buffer(buf,w,h,(x,y,ink)=>{ codes[y*w+x]=ink.code; });
+function packCodesToFrame(codes){
   const out=new Uint8Array(FRAME_BYTES); let o=0;
   for(let cs=0;cs<2;cs++) for(let ny=0;ny<1600;ny++) for(let b=0;b<300;b++){
     const nx=cs*600+b*2;
@@ -5078,6 +5431,30 @@ function ditherToFrame(imgData){
   }
   return out;
 }
+function ditherToFrame(imgData, opts){
+  const w=imgData.width,h=imgData.height,src=imgData.data;
+  const buf=new Float32Array(w*h*3);
+  for(let i=0,p=0;i<src.length;i+=4,p+=3){ buf[p]=src[i];buf[p+1]=src[i+1];buf[p+2]=src[i+2]; }
+  const codes=new Uint8Array(w*h);
+  ditherE6Buffer(buf,w,h,(x,y,ink)=>{ codes[y*w+x]=ink.code; },opts);
+  return packCodesToFrame(codes);
+}
+function snapToFrame(imgData){
+  const w=imgData.width,h=imgData.height,src=imgData.data;
+  const codes=new Uint8Array(w*h);
+  const pal=E6_INK;
+  for(let i=0,p=0;i<codes.length;i++,p+=4){
+    const r=src[p], g=src[p+1], b=src[p+2];
+    let best=1, bd=1e9;
+    for(let k=0;k<6;k++){
+      const pr=pal[k].rgb[0]-r, pg=pal[k].rgb[1]-g, pb=pal[k].rgb[2]-b;
+      const d=pr*pr+pg*pg+pb*pb;
+      if(d<bd){ bd=d; best=pal[k].code; if(d===0) break; }
+    }
+    codes[i]=best;
+  }
+  return packCodesToFrame(codes);
+}
 function fitDrawImage(ctx, bmp, fit){
   const iw=bmp.width, ih=bmp.height;
   let dw,dh,dx,dy;
@@ -5089,27 +5466,55 @@ function fitDrawImage(ctx, bmp, fit){
   ctx.imageSmoothingQuality='high';
   ctx.drawImage(bmp,dx,dy,dw,dh);
 }
-async function uploadPanelCanvas(panelCanvas){
+async function uploadPanelCanvas(panelCanvas, opts, exactSnap){
   const ctx=panelCanvas.getContext('2d',{willReadFrequently:true});
   const img=ctx.getImageData(0,0,PANEL_W,PANEL_H);
-  toast(lang==='zh'?'抖动转换中…':'Dithering…');
+  toast(lang==='zh'?(exactSnap?'打包帧数据…':'抖动转换中…'):(exactSnap?'Packing frame…':'Dithering…'));
   await new Promise(r=>setTimeout(r,30));
-  const frame=ditherToFrame(img);
-  toast(lang==='zh'?'上传刷屏…':'Uploading…');
-  const ctrl=new AbortController();
-  const to=setTimeout(()=>ctrl.abort(), 120000);
-  let res;
+  const frame=exactSnap ? snapToFrame(img) : ditherToFrame(img, opts);
+  _uploadInFlight=true;
   try{
-    res=await fetch('/api/v1/display/uploadFrame',{method:'POST',body:frame,signal:ctrl.signal});
-  }catch(e){
-    if(e&&e.name==='AbortError') throw new Error(lang==='zh'?'上传超时，请等刷屏结束后再试':'Upload timed out — wait for the refresh, then retry');
-    throw e;
-  }finally{ clearTimeout(to); }
-  const j=await res.json().catch(()=>({}));
-  if(!res.ok||(j.code!=null&&j.code!==0)) throw new Error(mapDeviceErr(j.msg)||('HTTP '+res.status));
-  /* uploadFrame is synchronous through panel write; refresh finishes before return. */
-  toast(lang==='zh'?'已刷到屏幕':'Pushed to panel',4000);
-  scheduleOverviewPanelRefresh();
+    if(_lfActiveCtrl){
+      try{ _lfActiveCtrl.abort(); }catch(_){}
+      await Promise.race([_lfFetchTail, new Promise(r=>setTimeout(r, 600))]);
+    }
+    toast(lang==='zh'?'上传刷屏…':'Uploading…');
+    const sendFrame=async ()=>{
+      const ctrl=new AbortController();
+      const to=setTimeout(()=>ctrl.abort(), 120000);
+      try{
+        return await fetch('/api/v1/display/uploadFrame',{method:'POST',body:frame,signal:ctrl.signal});
+      }catch(e){
+        if(e&&e.name==='AbortError') throw new Error(lang==='zh'?'上传超时，请等刷屏结束后再试':'Upload timed out — wait for the refresh, then retry');
+        throw e;
+      }finally{ clearTimeout(to); }
+    };
+    let res;
+    try{
+      res=await sendFrame();
+    }catch(e){
+      if(String(e&&e.message||'').includes('Upload timed out')||String(e&&e.message||'').includes('上传超时')) throw e;
+      await new Promise(r=>setTimeout(r,1500));
+      try{
+        const ir=await fetch('/api/v1/system/getDevInfo',{signal:AbortSignal.timeout?AbortSignal.timeout(4000):undefined});
+        const info=await ir.json().catch(()=>null);
+        if(info&&info.displayBusy){
+          toast(lang==='zh'?'连接抖动，设备已收到并正在刷屏…':'Connection reset — device received frame and is refreshing…',5000);
+          scheduleOverviewPanelRefresh();
+          return;
+        }
+      }catch(_){}
+      toast(lang==='zh'?'连接中断，正在自动重试上传…':'Connection reset — retrying upload…',3000);
+      res=await sendFrame();
+    }
+    const j=await res.json().catch(()=>({}));
+    if(!res.ok||(j.code!=null&&j.code!==0)) throw new Error(mapDeviceErr(j.msg)||('HTTP '+res.status));
+    /* uploadFrame is synchronous through panel write; refresh finishes before return. */
+    toast(lang==='zh'?'已刷到屏幕':'Pushed to panel',4000);
+    scheduleOverviewPanelRefresh();
+  }finally{
+    _uploadInFlight=false;
+  }
 }
 async function pushImageToDevice(){
   const u=imageSourceUrl();
@@ -5125,8 +5530,8 @@ async function pushImageToDevice(){
   c.width=PANEL_W; c.height=PANEL_H;
   const ctx=c.getContext('2d',{willReadFrequently:true});
   ctx.fillStyle='#fff'; ctx.fillRect(0,0,PANEL_W,PANEL_H);
-  fitDrawImage(ctx, imgBitmap, imgFit||'contain');
-  await uploadPanelCanvas(c);
+  fitDrawImage(ctx, imgBitmap, imgFit||'cover');
+  await uploadPanelCanvas(c, {algo:imgDither, tone:imgTone});
 }
 async function pushEditorToDevice(){
   const layers=[...document.querySelectorAll('#layerList .layer')];
@@ -5140,9 +5545,8 @@ async function pushEditorToDevice(){
     const c=document.createElement('canvas');
     c.width=PANEL_W; c.height=PANEL_H;
     const ctx=c.getContext('2d',{willReadFrequently:true});
-    drawEditorScene(ctx, PANEL_W, PANEL_H, false);
-    await uploadPanelCanvas(c);
-    scheduleOverviewPanelRefresh();
+    drawEditorScene(ctx, PANEL_W, PANEL_H, true);
+    await uploadPanelCanvas(c, null, true);
     return;
   }
   const items=[];
@@ -5190,7 +5594,6 @@ async function pushMdToDevice(){
     const ctx=c.getContext('2d',{willReadFrequently:true});
     paintMdStage(ctx, PANEL_W, PANEL_H);
     await uploadPanelCanvas(c);
-    scheduleOverviewPanelRefresh();
     return;
   }
   const items=mdToCanvasItems($('mdText')?$('mdText').value:'');

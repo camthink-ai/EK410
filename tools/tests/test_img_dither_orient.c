@@ -32,22 +32,36 @@ static void upright_pixel(int x, int y, uint8_t *rgb)
     rgb[2] = (uint8_t)(20 + x * y);
 }
 
-/* The picture as a camera stores it for orientation `o`: the inverse of what
- * the dither does. */
+/* The picture as a camera stores it for EXIF Tag 0x0112 orientation `o`:
+ * independent per-case inverse of standard TIFF/EXIF upright transforms
+ * (do NOT share bit-twiddling formulas with main/img_dither.c). */
 static void stored(const uint8_t *up, int o, uint8_t *out, int *sw, int *sh)
 {
-    const int swap = o >= 5, fx = (o - 1) & 1, fy = (o - 1) & 2;
+    const int swap = (o >= 5 && o <= 8);
     *sw = swap ? UH : UW;
     *sh = swap ? UW : UH;
     for (int ys = 0; ys < *sh; ys++) {
         for (int xs = 0; xs < *sw; xs++) {
-            int xu, yu;
-            if (!swap) {
-                xu = fx ? UW - 1 - xs : xs;
-                yu = fy ? UH - 1 - ys : ys;
-            } else {
-                xu = fx ? UW - 1 - ys : ys;       /* the stored row is the upright column */
-                yu = fy ? UH - 1 - xs : xs;
+            int xu = xs, yu = ys;
+            switch (o) {
+            case 1: /* normal */
+                xu = xs; yu = ys; break;
+            case 2: /* flip horizontal */
+                xu = UW - 1 - xs; yu = ys; break;
+            case 3: /* rotate 180 */
+                xu = UW - 1 - xs; yu = UH - 1 - ys; break;
+            case 4: /* flip vertical */
+                xu = xs; yu = UH - 1 - ys; break;
+            case 5: /* transpose (row/col swap) */
+                xu = ys; yu = xs; break;
+            case 6: /* stored is rotated 90 CCW so display rotates 90 CW */
+                xu = UW - 1 - ys; yu = xs; break;
+            case 7: /* transverse */
+                xu = UW - 1 - ys; yu = UH - 1 - xs; break;
+            case 8: /* stored is rotated 90 CW so display rotates 90 CCW */
+                xu = ys; yu = UH - 1 - xs; break;
+            default:
+                xu = xs; yu = ys; break;
             }
             memcpy(out + ((size_t)ys * *sw + xs) * 3, up + ((size_t)yu * UW + xu) * 3, 3);
         }

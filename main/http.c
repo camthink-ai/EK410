@@ -38,6 +38,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
+#include <unistd.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -84,9 +85,17 @@ static esp_err_t send_json(httpd_req_t *req, const char *str)
 
 static esp_err_t send_err(httpd_req_t *req, const char *msg)
 {
-    char buf[96];
-    snprintf(buf, sizeof(buf), "{\"code\":1,\"msg\":\"%s\"}", msg);
-    return send_json(req, buf);
+    cJSON *obj = cJSON_CreateObject();
+    if (!obj) {
+        return send_json(req, "{\"code\":1,\"msg\":\"error\"}");
+    }
+    cJSON_AddNumberToObject(obj, "code", 1);
+    cJSON_AddStringToObject(obj, "msg", msg ? msg : "error");
+    char *str = cJSON_PrintUnformatted(obj);
+    cJSON_Delete(obj);
+    esp_err_t res = send_json(req, str ? str : "{\"code\":1,\"msg\":\"error\"}");
+    cJSON_free(str);
+    return res;
 }
 
 static char *read_body(httpd_req_t *req);
@@ -144,11 +153,9 @@ static esp_err_t get_dev_info_handle(httpd_req_t *req)
 {
     devInfo_t info;
     wifiAttr_t wifi;
-    mqttAttr_t mqtt;
     char ip[20] = "";
     cfg_get_dev_info(&info);
     cfg_get_wifi_attr(&wifi);
-    cfg_get_mqtt_attr(&mqtt);
     wifi_get_ip_str(ip, sizeof(ip));
 
     cJSON *obj = cJSON_CreateObject();
@@ -173,11 +180,7 @@ static esp_err_t get_dev_info_handle(httpd_req_t *req)
     cJSON_AddStringToObject(obj, "ip", ip);
     cJSON_AddBoolToObject(obj, "wifiConnected", wifi_sta_is_connected());
     cJSON_AddStringToObject(obj, "wifiState", wifi_sta_state_str());
-    {
-        wifiAttr_t w;
-        cfg_get_wifi_attr(&w);
-        cJSON_AddStringToObject(obj, "wifiSsid", w.ssid);
-    }
+    cJSON_AddStringToObject(obj, "wifiSsid", wifi.ssid);
     cJSON_AddBoolToObject(obj, "mqttConnected",
                           mqtt_is_connected() && wifi_sta_is_connected());
     cJSON_AddBoolToObject(obj, "mqttStarted", mqtt_is_started());
@@ -318,30 +321,50 @@ static esp_err_t set_factory_info_handle(httpd_req_t *req)
 
     factoryInfo_t fact = {0};
     bool any = false;
+    bool bad_len = false;
     cJSON *j;
     j = cJSON_GetObjectItem(root, "sn");
     if (cJSON_IsString(j) && j->valuestring && j->valuestring[0]) {
-        strlcpy(fact.sn, j->valuestring, sizeof(fact.sn));
-        any = true;
+        if (strlen(j->valuestring) > FACTORY_SN_MAX) {
+            bad_len = true;
+        } else {
+            strlcpy(fact.sn, j->valuestring, sizeof(fact.sn));
+            any = true;
+        }
     }
     j = cJSON_GetObjectItem(root, "hwVer");
     if (cJSON_IsString(j) && j->valuestring && j->valuestring[0]) {
-        strlcpy(fact.hwVer, j->valuestring, sizeof(fact.hwVer));
-        any = true;
+        if (strlen(j->valuestring) > FACTORY_HW_MAX) {
+            bad_len = true;
+        } else {
+            strlcpy(fact.hwVer, j->valuestring, sizeof(fact.hwVer));
+            any = true;
+        }
     }
     j = cJSON_GetObjectItem(root, "hwModel");
     if (cJSON_IsString(j) && j->valuestring && j->valuestring[0]) {
-        strlcpy(fact.hwModel, j->valuestring, sizeof(fact.hwModel));
-        any = true;
+        if (strlen(j->valuestring) > FACTORY_MODEL_MAX) {
+            bad_len = true;
+        } else {
+            strlcpy(fact.hwModel, j->valuestring, sizeof(fact.hwModel));
+            any = true;
+        }
     }
     j = cJSON_GetObjectItem(root, "country");
     if (cJSON_IsString(j) && j->valuestring && j->valuestring[0]) {
-        strlcpy(fact.country, j->valuestring, sizeof(fact.country));
-        any = true;
+        if (strlen(j->valuestring) > FACTORY_COUNTRY_MAX) {
+            bad_len = true;
+        } else {
+            strlcpy(fact.country, j->valuestring, sizeof(fact.country));
+            any = true;
+        }
     }
     bool overwrite = cJSON_IsTrue(cJSON_GetObjectItem(root, "overwrite"));
     cJSON_Delete(root);
 
+    if (bad_len) {
+        return send_err(req, "bad factory field (printable ASCII, length)");
+    }
     if (!any) {
         return send_err(req, "need sn, hwVer, hwModel, or country");
     }
@@ -570,66 +593,73 @@ static esp_err_t set_mqtt_param_handle(httpd_req_t *req)
     }
     (void)cid; /* clientId is device-bound; ignore client overrides */
 
-    mqttAttr_t mqtt;
-    cfg_get_mqtt_attr(&mqtt);
-    strlcpy(mqtt.host, host->valuestring, sizeof(mqtt.host));
+    mqttAttr_t *pair = calloc(2, sizeof(*pair));
+    if (!pair) {
+        cJSON_Delete(root);
+        return send_err(req, "oom");
+    }
+    mqttAttr_t *mqtt = &pair[0];
+    mqttAttr_t *prev = &pair[1];
+    cfg_get_mqtt_attr(mqtt);
+    strlcpy(mqtt->host, host->valuestring, sizeof(mqtt->host));
     if (cJSON_IsString(transport)) {
-        mqtt.transport = mqtt_transport_from_str(transport->valuestring);
+        mqtt->transport = mqtt_transport_from_str(transport->valuestring);
     } else if (cJSON_IsBool(tls)) {
-        mqtt.transport = cJSON_IsTrue(tls) ? MQTT_TRANSPORT_TLS : MQTT_TRANSPORT_TCP;
+        mqtt->transport = cJSON_IsTrue(tls) ? MQTT_TRANSPORT_TLS : MQTT_TRANSPORT_TCP;
     }
     if (cJSON_IsNumber(port)) {
         if (port->valueint <= 0 || port->valueint >= 65536) {
+            free(pair);
             cJSON_Delete(root);
             return send_err(req, "invalid port");
         }
-        mqtt.port = port->valueint;
+        mqtt->port = port->valueint;
     } else {
-        mqtt.port = mqtt_default_port(mqtt.transport);
+        mqtt->port = mqtt_default_port(mqtt->transport);
     }
     {
         /* Keep SoftAP / NeoMind identity aligned: ek410-{deviceId}. */
         devInfo_t info;
         cfg_get_dev_info(&info);
-        snprintf(mqtt.clientId, sizeof(mqtt.clientId), "ek410-%s", info.deviceId);
+        snprintf(mqtt->clientId, sizeof(mqtt->clientId), "ek410-%s", info.deviceId);
     }
     if (cJSON_IsNumber(qos) && qos->valueint >= 0 && qos->valueint <= 2) {
-        mqtt.qos = qos->valueint;
+        mqtt->qos = qos->valueint;
     }
     if (cJSON_IsString(user)) {
-        strlcpy(mqtt.username, user->valuestring, sizeof(mqtt.username));
+        strlcpy(mqtt->username, user->valuestring, sizeof(mqtt->username));
     }
     /* Empty password in the form means "unchanged" — browsers often leave the
      * field blank; clearing NVS here broke auth and wedged Testing MQTT. */
     if (cJSON_IsString(pass) && pass->valuestring[0] != '\0') {
-        strlcpy(mqtt.password, pass->valuestring, sizeof(mqtt.password));
+        strlcpy(mqtt->password, pass->valuestring, sizeof(mqtt->password));
     }
     if (cJSON_IsBool(tlsVerify)) {
-        mqtt.tlsVerify = cJSON_IsTrue(tlsVerify);
+        mqtt->tlsVerify = cJSON_IsTrue(tlsVerify);
     }
 
-    mqttAttr_t prev;
-    cfg_get_mqtt_attr(&prev);
+    cfg_get_mqtt_attr(prev);
     /* A blank password keeps the stored secret only for the same account:
      * never send it to a different broker or username. */
     const bool passwordCleared =
         !(cJSON_IsString(pass) && pass->valuestring[0] != '\0') &&
-        mqtt.password[0] != '\0' &&
-        (strcmp(prev.host, mqtt.host) != 0 || strcmp(prev.username, mqtt.username) != 0);
+        mqtt->password[0] != '\0' &&
+        (strcmp(prev->host, mqtt->host) != 0 || strcmp(prev->username, mqtt->username) != 0);
     if (passwordCleared) {
-        mqtt.password[0] = '\0';
+        mqtt->password[0] = '\0';
     }
     const bool same_broker =
-        prev.transport == mqtt.transport &&
-        prev.port == mqtt.port &&
-        prev.qos == mqtt.qos &&
-        prev.tlsVerify == mqtt.tlsVerify &&
-        strcmp(prev.host, mqtt.host) == 0 &&
-        strcmp(prev.username, mqtt.username) == 0 &&
-        strcmp(prev.password, mqtt.password) == 0;
-    /* Any caPem string (including "") counts as a CA change — clear must
-     * force reconnect even when broker fields are unchanged. */
-    const bool ca_touch = cJSON_IsString(caPem);
+        prev->transport == mqtt->transport &&
+        prev->port == mqtt->port &&
+        prev->qos == mqtt->qos &&
+        prev->tlsVerify == mqtt->tlsVerify &&
+        strcmp(prev->host, mqtt->host) == 0 &&
+        strcmp(prev->username, mqtt->username) == 0 &&
+        strcmp(prev->password, mqtt->password) == 0;
+    /* Only treat caPem as modified when its content actually differs from NVS;
+     * the web form always sends caPem:"" even when unchanged. */
+    const bool ca_touch = cJSON_IsString(caPem) &&
+                          strcmp(cfg_mqtt_ca_pem(), caPem->valuestring) != 0;
     /* Test button always POSTs setMqttParam first. If nothing changed and we
      * are already online, skip stop/restart. */
     const bool keep_live = same_broker && !ca_touch && mqtt_is_connected() &&
@@ -640,13 +670,15 @@ static esp_err_t set_mqtt_param_handle(httpd_req_t *req)
         /* Stop old client BEFORE persist — otherwise a busy restart leaves NVS
          * on the new broker while the live client still talks to the old one. */
         if (mqtt_stop_wait(4000) != 0) {
+            free(pair);
             cJSON_Delete(root);
             return send_err(req, "mqtt stop busy");
         }
     }
     /* CA before broker attrs: if CA NVS fails, leave host/port unchanged. */
-    if (cJSON_IsString(caPem)) {
+    if (ca_touch) {
         if (cfg_set_mqtt_ca_pem(caPem->valuestring) != ESP_OK) {
+            free(pair);
             cJSON_Delete(root);
             if (stopped_for_save) {
                 mqtt_restore_after_temp_stop(); /* NVS host unchanged */
@@ -654,13 +686,17 @@ static esp_err_t set_mqtt_param_handle(httpd_req_t *req)
             return send_err(req, "mqtt CA save failed");
         }
     }
-    if (cfg_set_mqtt_attr(&mqtt) != ESP_OK) {
+    if (cfg_set_mqtt_attr(mqtt) != ESP_OK) {
+        free(pair);
         cJSON_Delete(root);
         if (stopped_for_save) {
             mqtt_restore_after_temp_stop(); /* prior NVS broker */
         }
         return send_err(req, "mqtt config save failed");
     }
+    const int saved_transport = mqtt->transport;
+    const int saved_port = mqtt->port;
+    free(pair);
     cJSON_Delete(root);
     /* SoftAP+STA: mqtt_bringup may pause httpd — send HTTP response FIRST so
      * SoftAP clients do not lose the setMqttParam reply mid-pause. */
@@ -686,10 +722,10 @@ static esp_err_t set_mqtt_param_handle(httpd_req_t *req)
     if (passwordCleared) {
         strlcpy(warn, "password cleared: broker or username changed", sizeof(warn));
     }
-    if (mqtt.transport == MQTT_TRANSPORT_TCP && mqtt.port == 8883) {
+    if (saved_transport == MQTT_TRANSPORT_TCP && saved_port == 8883) {
         snprintf(warn + strlen(warn), sizeof(warn) - strlen(warn),
                  "%sport 8883 with mqtt (expected mqtts?)", warn[0] ? "; " : "");
-    } else if (mqtt.transport == MQTT_TRANSPORT_TLS && mqtt.port == 1883) {
+    } else if (saved_transport == MQTT_TRANSPORT_TLS && saved_port == 1883) {
         snprintf(warn + strlen(warn), sizeof(warn) - strlen(warn),
                  "%sport 1883 with mqtts (expected mqtt?)", warn[0] ? "; " : "");
     }
@@ -706,20 +742,71 @@ static esp_err_t set_mqtt_param_handle(httpd_req_t *req)
     if (will_start) {
         /* SoftAP web-first defer must not block an explicit save/test. */
         wifi_softap_mqtt_user_start();
-        /* Let the SoftAP TCP stack flush the response before pause. */
-        vTaskDelay(pdMS_TO_TICKS(80));
-        mqtt_start();
+        /* Arm start slightly after the HTTP response flushes and this handler
+         * exits so mqtt_start() does not collide with s_httpActive. */
+        mqtt_kick_start_retry(200);
     }
     return res;
 }
 
-static void softap_close_deferred_task(void *arg)
+typedef enum {
+    HTTP_PROV_NONE = 0,
+    HTTP_PROV_AP_CLOSE,
+    HTTP_PROV_AP_OPEN,
+    HTTP_PROV_BLE_OPEN,
+    HTTP_PROV_BLE_CLOSE,
+} http_prov_action_t;
+
+static esp_timer_handle_t s_provActionTimer;
+static volatile http_prov_action_t s_provActionKind;
+
+static void http_prov_action_dispatch(http_prov_action_t kind)
+{
+    switch (kind) {
+    case HTTP_PROV_AP_CLOSE:
+        wifi_softap_close_bg();
+        break;
+    case HTTP_PROV_AP_OPEN:
+        wifi_softap_open_bg();
+        break;
+    case HTTP_PROV_BLE_OPEN:
+        wifi_ble_prov_open_bg();
+        break;
+    case HTTP_PROV_BLE_CLOSE:
+        wifi_ble_prov_close_bg();
+        break;
+    default:
+        break;
+    }
+}
+
+static void http_prov_action_cb(void *arg)
 {
     (void)arg;
-    /* Let the HTTP response reach the phone before tearing down SoftAP. */
-    vTaskDelay(pdMS_TO_TICKS(600));
-    wifi_softap_close();
-    vTaskDelete(NULL);
+    http_prov_action_t kind = s_provActionKind;
+    s_provActionKind = HTTP_PROV_NONE;
+    http_prov_action_dispatch(kind);
+}
+
+static void http_schedule_prov_action(http_prov_action_t kind, int delay_ms)
+{
+    if (!s_provActionTimer) {
+        const esp_timer_create_args_t args = {
+            .callback = http_prov_action_cb,
+            .name = "http_prov",
+        };
+        if (esp_timer_create(&args, &s_provActionTimer) != ESP_OK) {
+            http_prov_action_dispatch(kind);
+            return;
+        }
+    }
+    esp_timer_stop(s_provActionTimer);
+    s_provActionKind = kind;
+    uint64_t delay_us = (uint64_t)(delay_ms > 0 ? delay_ms : 1) * 1000ULL;
+    if (esp_timer_start_once(s_provActionTimer, delay_us) != ESP_OK) {
+        s_provActionKind = HTTP_PROV_NONE;
+        http_prov_action_dispatch(kind);
+    }
 }
 
 static esp_err_t close_softap_handle(httpd_req_t *req)
@@ -729,18 +816,8 @@ static esp_err_t close_softap_handle(httpd_req_t *req)
         return send_json(req, "{\"code\":0,\"msg\":\"already off\",\"softapUp\":false}");
     }
     esp_err_t res = send_json(req, "{\"code\":0,\"msg\":\"SoftAP closing\",\"softapUp\":false}");
-    if (xTaskCreate(softap_close_deferred_task, "ap_off", 4096, NULL, 5, NULL) != pdPASS) {
-        /* Never close SoftAP on the httpd worker — stop waits for this handler. */
-        wifi_softap_close_bg();
-    }
+    http_schedule_prov_action(HTTP_PROV_AP_CLOSE, 600);
     return res;
-}
-
-static void softap_open_deferred_task(void *arg)
-{
-    (void)arg;
-    wifi_softap_open();
-    vTaskDelete(NULL);
 }
 
 static esp_err_t open_softap_handle(httpd_req_t *req)
@@ -751,28 +828,8 @@ static esp_err_t open_softap_handle(httpd_req_t *req)
         return send_json(req, "{\"code\":0,\"msg\":\"already on\",\"softapUp\":true}");
     }
     esp_err_t res = send_json(req, "{\"code\":0,\"msg\":\"SoftAP opening\",\"softapUp\":true}");
-    if (xTaskCreate(softap_open_deferred_task, "ap_on", 10240, NULL, 5, NULL) != pdPASS) {
-        wifi_softap_open_bg();
-    }
+    http_schedule_prov_action(HTTP_PROV_AP_OPEN, 50);
     return res;
-}
-
-static void ble_open_deferred_task(void *arg)
-{
-    (void)arg;
-    /* Let the openBleProv HTTP response finish and the TCP session close
-     * before httpd_stop — otherwise BLE enter can stall forever. */
-    vTaskDelay(pdMS_TO_TICKS(800));
-    wifi_ble_prov_open();
-    vTaskDelete(NULL);
-}
-
-static void ble_close_deferred_task(void *arg)
-{
-    (void)arg;
-    vTaskDelay(pdMS_TO_TICKS(300));
-    wifi_ble_prov_close();
-    vTaskDelete(NULL);
 }
 
 static esp_err_t open_ble_handle(httpd_req_t *req)
@@ -795,9 +852,7 @@ static esp_err_t open_ble_handle(httpd_req_t *req)
         }
     }
     esp_err_t res = send_json(req, "{\"code\":0,\"msg\":\"BLE starting\",\"bleProvUp\":true}");
-    if (xTaskCreate(ble_open_deferred_task, "ble_on", 8192, NULL, 5, NULL) != pdPASS) {
-        wifi_ble_prov_open_bg();
-    }
+    http_schedule_prov_action(HTTP_PROV_BLE_OPEN, 600);
     return res;
 }
 
@@ -807,9 +862,7 @@ static esp_err_t close_ble_handle(httpd_req_t *req)
         return send_json(req, "{\"code\":0,\"msg\":\"already off\",\"bleProvUp\":false}");
     }
     esp_err_t res = send_json(req, "{\"code\":0,\"msg\":\"BLE closing\",\"bleProvUp\":false}");
-    if (xTaskCreate(ble_close_deferred_task, "ble_off", 8192, NULL, 5, NULL) != pdPASS) {
-        wifi_ble_prov_close_bg();
-    }
+    http_schedule_prov_action(HTTP_PROV_BLE_CLOSE, 300);
     return res;
 }
 
@@ -1061,6 +1114,41 @@ static esp_err_t display_proxy_image_handle(httpd_req_t *req)
     return res;
 }
 
+static volatile int s_httpBulk;
+static volatile int s_httpActive;
+
+void http_bulk_begin(void)
+{
+    s_httpBulk++;
+}
+
+void http_bulk_end(void)
+{
+    if (s_httpBulk > 0) {
+        s_httpBulk--;
+    }
+}
+
+bool http_bulk_busy(void)
+{
+    return s_httpBulk > 0;
+}
+
+bool http_session_busy(void)
+{
+    return s_httpActive > 0 || s_httpBulk > 0;
+}
+
+/* A disconnected MQTT client keeps opening TCP while the browser pushes a
+ * 960 KB frame on the same STA link (3 http sockets). Park that client until
+ * the body is in; mqtt_start stays deferred while http_bulk_busy(). */
+static void mqtt_yield_for_bulk(void)
+{
+    if (mqtt_is_started() && !mqtt_is_connected()) {
+        (void)mqtt_stop_wait(1500);
+    }
+}
+
 static esp_err_t display_upload_frame_handle(httpd_req_t *req)
 {
     if (req->content_len != 960000) {
@@ -1081,6 +1169,9 @@ static esp_err_t display_upload_frame_handle(httpd_req_t *req)
     if (app_epd_display_busy() || epd_upload_start_wait(0) != 0) {
         return send_err(req, "panel busy");
     }
+    http_bulk_begin();
+    wifi_throughput_boost(true);
+    mqtt_yield_for_bulk();
     unsigned char *buf = app_epd_dma_buf();
     int bufSize = app_epd_dma_buf_size();
     int remaining = req->content_len;
@@ -1089,19 +1180,39 @@ static esp_err_t display_upload_frame_handle(httpd_req_t *req)
         int got = httpd_req_recv(req, (char *)buf, want);
         if (got <= 0) {
             epd_upload_abort();
-            return send_err(req, "upload interrupted");
+            wifi_radio_awake_kick();
+            wifi_throughput_boost(false);
+            esp_err_t res = send_err(req, "upload interrupted");
+            http_bulk_end();
+            mqtt_start();
+            return res;
         }
         wifi_radio_awake_kick(); /* the browser's next chunks need prompt ACKs */
         if (epd_upload_write(buf, got) != 0) {
             epd_upload_abort();
-            return send_err(req, "panel write failed");
+            wifi_radio_awake_kick();
+            wifi_throughput_boost(false);
+            esp_err_t res = send_err(req, "panel write failed");
+            http_bulk_end();
+            mqtt_start();
+            return res;
         }
         remaining -= got;
     }
     if (epd_upload_finish() != 0) { /* sync refresh + unlock */
-        return send_err(req, "upload finish failed");
+        wifi_radio_awake_kick();
+        wifi_throughput_boost(false);
+        esp_err_t res = send_err(req, "upload finish failed");
+        http_bulk_end();
+        mqtt_start();
+        return res;
     }
-    return send_json(req, "{\"code\":0,\"msg\":\"uploaded, refreshing\"}");
+    wifi_radio_awake_kick(); /* hold awake before dropping boost — avoids 1→0 PS glitch */
+    wifi_throughput_boost(false);
+    esp_err_t res = send_json(req, "{\"code\":0,\"msg\":\"uploaded, refreshing\"}");
+    http_bulk_end();
+    mqtt_start();
+    return res;
 }
 
 static esp_err_t display_last_frame_meta_handle(httpd_req_t *req)
@@ -1134,6 +1245,7 @@ typedef struct {
     httpd_req_t *req;
     const last_frame_meta_t *meta;
     bool hdr_sent;
+    char src_hdr[40];
 } last_frame_http_ctx_t;
 
 static int last_frame_http_writer(const uint8_t *data, size_t len, void *ctx)
@@ -1143,10 +1255,9 @@ static int last_frame_http_writer(const uint8_t *data, size_t len, void *ctx)
         httpd_resp_set_type(c->req, "application/octet-stream");
         httpd_resp_set_hdr(c->req, "Cache-Control", "no-store");
         httpd_resp_set_hdr(c->req, "X-EK410-Frame", "native-4bpp-960000");
-        char src_hdr[40];
-        snprintf(src_hdr, sizeof(src_hdr), "%s",
+        snprintf(c->src_hdr, sizeof(c->src_hdr), "%s",
                  (c->meta && c->meta->source[0]) ? c->meta->source : "panel");
-        httpd_resp_set_hdr(c->req, "X-EK410-Source", src_hdr);
+        httpd_resp_set_hdr(c->req, "X-EK410-Source", c->src_hdr);
         c->hdr_sent = true;
     }
     if (httpd_resp_send_chunk(c->req, (const char *)data, len) != ESP_OK) {
@@ -1166,7 +1277,12 @@ static esp_err_t display_last_frame_handle(httpd_req_t *req)
     /* Stream from flash in 4KB chunks — a one-shot 960KB alloc+send stalls SoftAP
      * and causes browser "Failed to fetch" under concurrent page loads. */
     last_frame_http_ctx_t ctx = { .req = req, .meta = &m, .hdr_sent = false };
+    http_bulk_begin();
+    wifi_throughput_boost(true);
     int rc = last_frame_stream(last_frame_http_writer, &ctx);
+    wifi_radio_awake_kick(); /* hold awake before dropping boost — avoids 1→0 PS glitch */
+    wifi_throughput_boost(false);
+    http_bulk_end();
     if (rc == -2) {
         httpd_resp_set_status(req, "503 Service Unavailable");
         return send_err(req, "last frame busy");
@@ -1408,6 +1524,7 @@ static esp_err_t set_power_param_handle(httpd_req_t *req)
     if (perr != ESP_OK) {
         return send_err(req, "power save failed");
     }
+    wifi_ps_refresh();
     evtlog_event("SYS", "power mode=%s sleepMin=%d wakeSec=%d img=%s",
                  power_mode_str(p.mode), p.sleepMin, p.wakeSec,
                  img_quality_str(p.imageQuality));
@@ -1772,14 +1889,40 @@ int http_server_stop_wait(int budget_ms)
     return -1;
 }
 
-/* Every request is a new connection (keep-alive is off), so this runs before
- * the first byte of each one is read. The console in use keeps the radio out
- * of power save: the page, lastFrame and the 960 KB uploads then move at
- * full speed instead of one beacon per round trip (see WIFI_AWAKE_HOLD_US). */
+/* Browsers reuse HTTP/1.1 persistent sockets across idle periods even with
+ * TCP keepalive disabled, so active requests are tracked in
+ * http_dispatch_wrapper() instead of open sockets. Open/close hooks still
+ * kick the radio awake on accept and close sockfd per esp_http_server API. */
 static esp_err_t http_on_open(httpd_handle_t hd, int sockfd)
 {
+    (void)hd;
+    (void)sockfd;
     wifi_radio_awake_kick();
     return ESP_OK;
+}
+
+static void http_on_close(httpd_handle_t hd, int sockfd)
+{
+    (void)hd;
+    if (sockfd >= 0) {
+        close(sockfd);
+    }
+}
+
+static esp_err_t http_dispatch_wrapper(httpd_req_t *req)
+{
+    const httpd_uri_t *orig = (const httpd_uri_t *)req->user_ctx;
+    s_httpActive++;
+    wifi_radio_awake_kick();
+    esp_err_t res = (orig && orig->handler) ? orig->handler(req) : ESP_FAIL;
+    if (s_httpActive > 0) {
+        s_httpActive--;
+    }
+    if (s_httpActive == 0 && s_httpBulk == 0) {
+        /* HTTP handler finished: MQTT may have been waiting on this request. */
+        mqtt_link_kick();
+    }
+    return res;
 }
 
 void http_server_start(void)
@@ -1803,7 +1946,7 @@ void http_server_start(void)
     /* SoftAP + MQTT: leaner httpd. esp_http_server uses ONE server task for
      * multiple sockets — max_open_sockets cuts socket/lwIP cost, not N stacks. */
     const bool softap = wifi_softap_is_up();
-    config.stack_size = softap ? 4608 : 5120;
+    config.stack_size = softap ? 5120 : 5632;
     config.max_open_sockets = softap ? 2 : 3;
     /* setWifiParam may block up to ~20s while trying STA association */
     config.recv_wait_timeout = 30;
@@ -1811,6 +1954,8 @@ void http_server_start(void)
     config.lru_purge_enable = true;
     config.keep_alive_enable = false;
     config.open_fn = http_on_open;
+    config.close_fn = http_on_close;
+    s_httpActive = 0;
     esp_err_t err = httpd_start(&s_httpd, &config);
     if (err != ESP_OK || !s_httpd) {
         ESP_LOGE(TAG, "httpd_start failed: %s", esp_err_to_name(err));
@@ -1818,7 +1963,10 @@ void http_server_start(void)
         return;
     }
     for (size_t i = 0; i < sizeof(g_handlers) / sizeof(g_handlers[0]); i++) {
-        ESP_ERROR_CHECK(httpd_register_uri_handler(s_httpd, &g_handlers[i]));
+        httpd_uri_t wrapped = g_handlers[i];
+        wrapped.handler = http_dispatch_wrapper;
+        wrapped.user_ctx = (void *)&g_handlers[i];
+        ESP_ERROR_CHECK(httpd_register_uri_handler(s_httpd, &wrapped));
     }
     ESP_LOGI(TAG, "web server up (%d endpoints, sockets=%d stack=%d softap=%d)",
              config.max_uri_handlers, config.max_open_sockets, config.stack_size,

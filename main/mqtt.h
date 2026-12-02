@@ -27,6 +27,9 @@ const char *mqtt_last_error(void);
  *  saved, so the UI cannot read the old attempt's error as the new verdict. */
 void mqtt_forget_error(void);
 void mqtt_start(void);   /* no-op if host empty or already started */
+/** Work state changed (HTTP idle, upload done, …). Queue a reconnect if down.
+ *  Does not drop an existing backoff, and never leaves the link without a retry. */
+void mqtt_link_kick(void);
 /** Arm oneshot bring-up retry after stop/defer (survives cancelled timers). */
 void mqtt_kick_start_retry(int delay_ms);
 /**

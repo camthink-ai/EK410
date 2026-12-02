@@ -46,6 +46,7 @@ enum {
     PROV_CMD_BLE_OPEN = 2,
     PROV_CMD_BLE_CLOSE = 3,
     PROV_CMD_LEAVE = 4,
+    PROV_CMD_POWER_OFF = 5,
 };
 
 static QueueHandle_t s_provQ;
@@ -100,6 +101,14 @@ static void prov_worker(void *arg)
             } else {
                 led_set(LEDC_BLE_R, LED_BLINK);
                 ESP_LOGW(TAG, "BLE CT-Prov open (cyan; MAIN click or PAGE hold to close)");
+            }
+        } else if (cmd == PROV_CMD_POWER_OFF) {
+            led_set(0, 0, 0, LED_OFF);
+            if (!sleep_power_off()) {
+                ESP_LOGE(TAG, "power off refused");
+                wifi_led_refresh();
+                led_pulse(LEDC_ERR_R, 800);
+                sleep_kick();
             }
         }
         s_provBusy = false;
@@ -222,10 +231,12 @@ static void button_task(void *arg)
 
         /* 1 Hz raw sample for first 90s — proves GPIO wiring while debugging.
          * MAIN/PAGE here are pressed=1; t= is elapsed sample time, not hold. */
-        sampleMs += POLL_MS;
-        if (sampleMs <= 90000 && (sampleMs % 1000) == 0) {
-            ESP_LOGI(TAG, "sample MAIN=%d PAGE=%d (t=%ds)",
-                     main ? 1 : 0, page ? 1 : 0, sampleMs / 1000);
+        if (sampleMs < 90000) {
+            sampleMs += POLL_MS;
+            if ((sampleMs % 1000) == 0) {
+                ESP_LOGI(TAG, "sample MAIN=%d PAGE=%d (t=%ds)",
+                         main ? 1 : 0, page ? 1 : 0, sampleMs / 1000);
+            }
         }
 
         if (main != prevMain || page != prevPage) {
@@ -254,8 +265,8 @@ static void button_task(void *arg)
                     ESP_LOGW(TAG, "MAIN+PAGE release %.1fs: power off",
                              bothHoldLatch / 1000.0f);
                     led_set(0, 0, 0, LED_OFF);
-                    if (!sleep_power_off()) {
-                        ESP_LOGE(TAG, "power off refused");
+                    if (!post_prov(PROV_CMD_POWER_OFF)) {
+                        ESP_LOGE(TAG, "power off busy — refused");
                         wifi_led_refresh();
                         led_pulse(LEDC_ERR_R, 800);
                         powerOffFired = false;
@@ -301,8 +312,7 @@ static void button_task(void *arg)
             ESP_LOGI(TAG, "gesture lock=%d MAIN=%d PAGE=%d",
                      lock, main ? 1 : 0, page ? 1 : 0);
         } else if (lock == LOCK_MAIN || lock == LOCK_PAGE) {
-            bool other = (lock == LOCK_MAIN) ? page : main;
-            if (other) {
+            if (!apFired && !bleFired && main && page) {
                 secondKeyMs += POLL_MS;
                 if (secondKeyMs >= BOTH_PROMOTE_MS) {
                     lock = LOCK_BOTH;

@@ -28,7 +28,7 @@
 #include "app_epd.h"
 #include "evtlog.h"
 #include "canvas.h"
-#include "EPD709.h"
+#include "epd709.h"
 #include "comm.h"
 #include "pindefine.h"
 #include "status.h"
@@ -66,6 +66,10 @@ static void url_tls_release(void)
     wifi_throughput_boost(false);
     /* Before any early return: a leaked hold would keep MQTT down for good. */
     mqtt_release();
+    /* Skip restore if deep sleep has already closed the job gate. */
+    if (!app_epd_jobs_accepted()) {
+        return;
+    }
     /* Large HTTPS can leave httpd down and MQTT stopped. Restore LAN Web
      * first (non-SoftAP), then MQTT — SoftAP+STA must also restart MQTT
      * (bringup pauses httpd briefly); BLE exit restores itself. */
@@ -73,6 +77,9 @@ static void url_tls_release(void)
         return;
     }
     vTaskDelay(pdMS_TO_TICKS(800));
+    if (!app_epd_jobs_accepted()) {
+        return;
+    }
     if (!wifi_softap_is_up()) {
         wifi_network_services_restore(true);
     }
@@ -101,7 +108,7 @@ static int panel_replay_last_frame(void)
         return -1;
     }
     last_frame_capture_abort(); /* keep existing flash copy */
-    if (last_frame_stream(lf_to_upload_writer, NULL) != 0) {
+    if (last_frame_stream_wait(lf_to_upload_writer, NULL, 3000) != 0) {
         epd_upload_abort();
         return -1;
     }
@@ -212,7 +219,18 @@ static void stream_begin(unsigned char csx);
 static void stream_end(unsigned char csx);
 static void epd_proxy_download(epd_proxy_job_t *job);
 
-static int epd_commit_display(void)
+static void lf_commit_capture_cb(void *ctx)
+{
+    (void)ctx;
+    last_frame_capture_commit();
+}
+
+static void lf_commit_native_cb(void *ctx)
+{
+    last_frame_commit_native((const char *)ctx);
+}
+
+static int epd_commit_display_with(void (*while_busy)(void *ctx), void *ctx)
 {
     /* Full E6 refresh is 20–40 s. Keepalive pings during that window were
      * resetting MQTT (errno 119) and making NeoMind think the push failed
@@ -231,7 +249,7 @@ static int epd_commit_display(void)
     if (s_panelDirty) {
         ESP_LOGI(TAG, "panel dirty — content full refresh (no pre-wipe)");
     }
-    int ok = epdDisplay();
+    int ok = epdDisplayWithWork(while_busy, ctx);
     if (!ok) {
         s_panelDirty = true;
         s_lastDisplayOk = false;
@@ -249,6 +267,11 @@ static int epd_commit_display(void)
         }
     }
     return ok;
+}
+
+static int epd_commit_display(void)
+{
+    return epd_commit_display_with(NULL, NULL);
 }
 
 static void epd_lock(void)
@@ -312,23 +335,29 @@ static bool stream_render_unlocked(unsigned char (*pixel_fn)(int x, int y, void 
         }
         stream_end(csx);
     }
-    return epd_commit_display() != 0;
+    return epd_commit_display_with(cap ? lf_commit_capture_cb : NULL, NULL) != 0;
 }
 
-/* Stream a finished native frame (CS0 half, CS1 half) to the panel. No
- * capture on the way: the buffer is the capture buffer. */
-static bool stream_native_frame(const uint8_t *frame)
+/* Stream a finished native frame (CS0 half, CS1 half) to the panel in CHUNK_SIZE
+ * SPI batches. When commit_src is non-NULL, overlap last_frame_commit_native()
+ * with the ~44 s DRF refresh. */
+static bool stream_native_frame(const uint8_t *frame, const char *commit_src)
 {
     for (int csx = 0; csx < 2; csx++) {
         const uint8_t *half = frame + (size_t)csx * EPD_HALF_BYTES;
         stream_begin(csx);
-        for (int ny = 0; ny < EPD_CS_LINES; ny++) {
-            memcpy(s_chunk, half + (size_t)ny * EPD_CS_LINE_BYTES, EPD_CS_LINE_BYTES);
-            writeEpdData(s_chunk, EPD_CS_LINE_BYTES);
+        for (size_t off = 0; off < EPD_HALF_BYTES; off += CHUNK_SIZE) {
+            size_t n = EPD_HALF_BYTES - off;
+            if (n > CHUNK_SIZE) {
+                n = CHUNK_SIZE;
+            }
+            memcpy(s_chunk, half + off, n);
+            writeEpdData(s_chunk, (unsigned int)n);
         }
         stream_end(csx);
     }
-    return epd_commit_display() != 0;
+    return epd_commit_display_with(commit_src ? lf_commit_native_cb : NULL,
+                                   (void *)commit_src) != 0;
 }
 
 void epd_stream_render(unsigned char (*pixel_fn)(int x, int y, void *ctx), void *ctx)
@@ -342,12 +371,8 @@ void epd_stream_render(unsigned char (*pixel_fn)(int x, int y, void *ctx), void 
         s_stream_cap_src[0] = '\0';
     }
     bool ok = stream_render_unlocked(pixel_fn, ctx);
-    if (do_cap) {
-        if (ok) {
-            last_frame_capture_commit();
-        } else {
-            last_frame_capture_abort();
-        }
+    if (do_cap && !ok) {
+        last_frame_capture_abort();
     }
     epd_unlock();
 }
@@ -413,9 +438,9 @@ static void render_task(void *arg)
                         "   (960000 bytes 4bpp)",
                         "3. JPEG/PNG under size limit, no WebP",
                     };
-                    /* Avoid painting a full error wall for size/timeout — keep art. */
+                    /* Avoid painting a full error wall for size/timeout/sleep — keep art. */
                     if (strstr(why, "limit") || strstr(why, "timeout") ||
-                        strstr(why, "OOM")) {
+                        strstr(why, "OOM") || strstr(why, "sleep")) {
                         ESP_LOGW(TAG, "url fail (%s) — keep last frame (no error wall)", why);
                     } else {
                         epd_text_screen(err, 8, 0x00, 0x11, 2);
@@ -532,6 +557,9 @@ static void render_task(void *arg)
                                  s_lastDisplayOk ? "ok" : "error",
                                  s_lastDisplayOk ? "displayed" : "display failed");
         }
+        /* Clear any unconsumed capture marker so a failed text/test render
+         * cannot leak its source tag into a subsequent non-persistent frame. */
+        s_stream_cap_src[0] = '\0';
         render_msg_free(msg);
         msg = NULL;
         s_displayBusy = false;
@@ -928,7 +956,7 @@ int app_epd_url_async(const char *url, const char *mqtt_ack_cmd)
     msg->persist_frame = true;
     if (!url || strlen(url) >= sizeof(msg->url)) {
         render_msg_free(msg);
-        return -1;
+        return -3;
     }
     strlcpy(msg->url, url, sizeof(msg->url));
     if (mqtt_ack_cmd && mqtt_ack_cmd[0]) {
@@ -1102,8 +1130,8 @@ static void epd_proxy_download(epd_proxy_job_t *job)
     }
     url_tls_prepare();
     if (!s_acceptJobs) {
-        s_netFetchBusy = false;
         url_tls_release();
+        s_netFetchBusy = false;
         snprintf(job->err, sizeof(job->err), "sleep pending");
         return;
     }
@@ -1120,8 +1148,8 @@ static void epd_proxy_download(epd_proxy_job_t *job)
                  (unsigned)esp_get_free_heap_size(),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-        s_netFetchBusy = false;
         url_tls_release();
+        s_netFetchBusy = false;
         return;
     }
     long clen = -1;
@@ -1130,15 +1158,15 @@ static void epd_proxy_download(epd_proxy_job_t *job)
     if (open_err == ESP_ERR_INVALID_ARG) {
         snprintf(job->err, sizeof(job->err), "url host blocked");
         esp_http_client_cleanup(client);
-        s_netFetchBusy = false;
         url_tls_release();
+        s_netFetchBusy = false;
         return;
     }
     if (open_err != ESP_OK) {
         snprintf(job->err, sizeof(job->err), "http open/TLS fail");
         esp_http_client_cleanup(client);
-        s_netFetchBusy = false;
         url_tls_release();
+        s_netFetchBusy = false;
         return;
     }
     if (status > 0 && (status < 200 || status >= 300)) {
@@ -1160,6 +1188,11 @@ static void epd_proxy_download(epd_proxy_job_t *job)
     }
     size_t total = 0;
     while (total < cap) {
+        if (!s_acceptJobs) {
+            free(body);
+            snprintf(job->err, sizeof(job->err), "sleep pending");
+            goto out_close;
+        }
         int want = (int)((cap - total) > PROXY_FETCH_CHUNK ? PROXY_FETCH_CHUNK : (cap - total));
         int got = esp_http_client_read(client, (char *)body + total, want);
         if (got < 0) {
@@ -1207,8 +1240,8 @@ static void epd_proxy_download(epd_proxy_job_t *job)
 out_close:
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
-    s_netFetchBusy = false;
     url_tls_release();
+    s_netFetchBusy = false;
 }
 
 /* ---- raw frame upload streaming (http.c drives it chunk by chunk) ---- */
@@ -1287,7 +1320,9 @@ int epd_upload_write(const unsigned char *dmaChunk, int len)
         if (n > CHUNK_SIZE) {
             n = CHUNK_SIZE;
         }
-        memcpy(s_chunk, dmaChunk + off, (size_t)n);
+        if (dmaChunk + off != s_chunk) {
+            memmove(s_chunk, dmaChunk + off, (size_t)n);
+        }
         writeEpdData(s_chunk, (unsigned int)n);
         if (last_frame_capturing()) {
             last_frame_capture_write(s_chunk, (size_t)n);
@@ -1318,10 +1353,9 @@ int epd_upload_finish(void)
         rc = -1;
     } else {
         /* Refresh while still holding the panel lock so nothing else can
-         * interleave DTM/PON with this frame (avoids dirty corners). */
-        if (epd_commit_display()) {
-            last_frame_capture_commit();
-        } else {
+         * interleave DTM/PON with this frame (avoids dirty corners).
+         * Commit lastfrm inside the ~44 s DRF wait instead of adding +5 s after. */
+        if (!epd_commit_display_with(last_frame_capturing() ? lf_commit_capture_cb : NULL, NULL)) {
             last_frame_capture_abort();
             rc = -1;
         }
@@ -1550,11 +1584,7 @@ void epd_fill_refresh(unsigned char color_code)
         }
         stream_end(csx);
     }
-    if (epd_commit_display()) {
-        if (do_cap) {
-            last_frame_capture_commit();
-        }
-    } else if (do_cap) {
+    if (!epd_commit_display_with(do_cap ? lf_commit_capture_cb : NULL, NULL) && do_cap) {
         last_frame_capture_abort();
     }
     epd_unlock();
@@ -1868,8 +1898,8 @@ int epd_url_frame(const char *url)
     }
     url_tls_prepare();
     if (!s_acceptJobs) {
-        s_netFetchBusy = false;
         url_tls_release();
+        s_netFetchBusy = false;
         url_fail("sleep pending");
         return -1;
     }
@@ -1892,8 +1922,8 @@ int epd_url_frame(const char *url)
     body = body_cap ? heap_caps_malloc(body_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
     if (!body) {
         url_fail("download OOM");
-        s_netFetchBusy = false;
         url_tls_release();
+        s_netFetchBusy = false;
         return -1;
     }
     url_heap_log("body_resvd");
@@ -1911,8 +1941,8 @@ int epd_url_frame(const char *url)
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         url_fail("http init fail");
         free(body);
-        s_netFetchBusy = false;
         url_tls_release();
+        s_netFetchBusy = false;
         return -1;
     }
 
@@ -2018,6 +2048,10 @@ int epd_url_frame(const char *url)
     size_t total = 0;
     size_t last_log = 0;
     while (total < cap) {
+        if (!s_acceptJobs) {
+            url_fail("sleep pending");
+            goto out_close;
+        }
         if (esp_timer_get_time() > net_deadline) {
             url_fail("URL net timeout");
             goto out_close;
@@ -2089,10 +2123,11 @@ int epd_url_frame(const char *url)
     client = NULL;
     url_heap_log("tls_freed");
 
-    /* When body is NULL the bytes live in seg[]; sniff only the first
-     * segment length — total can exceed what seg[0] actually holds. */
+    /* When body is NULL the bytes live in seg[]; sniff only the bytes actually
+     * received — total can be smaller or larger than seg[0].len. */
+    size_t seg0_have = total < seg[0].len ? total : seg[0].len;
     img_fmt_t fmt = img_sniff_format(body ? body : seg[0].p,
-                                     body ? total : seg[0].len);
+                                     body ? total : seg0_have);
     if ((fmt == IMG_FMT_JPEG || fmt == IMG_FMT_PNG) && total > IMG_URL_IMAGE_MAX_BYTES) {
         /* No Content-Length, or an image that happens to be the raw frame
          * size: the limit also applies once the bytes are in. */
@@ -2198,8 +2233,7 @@ int epd_url_frame(const char *url)
                 ESP_LOGI(TAG, "decode OK — native frame");
                 if (!s_acceptJobs) {
                     url_fail("sleep pending");
-                } else if (stream_native_frame(fb)) {
-                    last_frame_commit_native("url");
+                } else if (stream_native_frame(fb, "url")) {
                     shown = true;
                 } else {
                     url_fail("display incomplete");
@@ -2233,7 +2267,6 @@ int epd_url_frame(const char *url)
                     epd_lock();
                     last_frame_capture_begin("url");
                     if (stream_render_unlocked(codes_cover_pixel, &cctx)) {
-                        last_frame_capture_commit();
                         ret = 0;
                         url_heap_log("done");
                         ESP_LOGI(TAG, "decoded image frame OK (%s)",
@@ -2266,7 +2299,7 @@ out:
     free(body);
     body_segs_free(seg);
     img_fb_release(fb);
-    s_netFetchBusy = false;
     url_tls_release();
+    s_netFetchBusy = false;
     return ret;
 }

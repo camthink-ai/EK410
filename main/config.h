@@ -148,6 +148,8 @@ const char *cfg_panel_name(void);
 esp_err_t cfg_set_dev_name(const char *name);
 
 void cfg_get_power_attr(powerAttr_t *p);
+/** Lock-free cached power mode (power_mode_t) updated on boot/save/reset. */
+int cfg_power_mode(void);
 /** Persist power policy. sleepMin is clamped to 1..POWER_SLEEP_MIN_MAX
  * (cycle; 0 in other modes). Returns ESP_OK or an NVS error. */
 esp_err_t cfg_set_power_attr(const powerAttr_t *p);

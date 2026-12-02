@@ -39,7 +39,10 @@ function between(start, end) {
   return html.slice(i, j + end.length);
 }
 eval(between("const E6_INK=[", "];") + "\n"
-  + ["clamp8", "redmeanDist2", "nearestE6Ink", "prepEinkSample", "ditherE6Buffer"].map(fn).join("\n"));
+  + between("const E6_QUANT=[", "const E6_OKLAB_WC=12.0;") + "\n"
+  + between("const _E6_CURVE=new Uint8Array(256);", "_E6_CURVE[c]=clamp8(Math.floor(Math.min(1,Math.max(0,x))*255+0.5));\n}") + "\n"
+  + "const _E6_LUT_CACHE={};\n"
+  + ["clamp8", "srgbToLin", "rgbToOklab", "prepEinkSample", "getE6Lut", "applyUnsharpMask", "ditherE6Buffer"].map(fn).join("\n"));
 const cases = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 const out = {};
 for (const [name, c] of Object.entries(cases)) {

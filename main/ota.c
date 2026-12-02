@@ -50,6 +50,7 @@ static bool s_otaSawMagic;
 /* URL OTA downloads for minutes while holding s_otaMu: tracked separately so
  * mqtt.c and the upload handler can ask "is flash being written" lock-free. */
 static volatile bool s_urlOtaRunning;
+static volatile bool s_otaRebooting;
 static volatile ota_state_t s_otaState;
 static char s_otaErr[64];
 
@@ -69,7 +70,7 @@ static void ota_set_running(void)
 
 bool ota_busy(void)
 {
-    return s_otaActive || s_urlOtaRunning;
+    return s_otaActive || s_urlOtaRunning || s_otaRebooting;
 }
 
 bool ota_url_claim(void)
@@ -214,7 +215,7 @@ int ota_start(const char *url, char *errBuf, int errLen)
     if (errBuf && errLen > 0) {
         errBuf[0] = '\0';
     }
-    if (!url || strncmp(url, "https://", 8) != 0) {
+    if (!url || strncasecmp(url, "https://", 8) != 0) {
         if (errBuf) {
             snprintf(errBuf, errLen, "url must be https://");
         }
@@ -447,6 +448,9 @@ int ota_start(const char *url, char *errBuf, int errLen)
     }
 
     err = esp_ota_set_boot_partition(update);
+    if (err == ESP_OK) {
+        s_otaRebooting = true;
+    }
     s_otaActive = false;
     s_otaHandle = 0;
     s_otaPart = NULL;
@@ -664,6 +668,7 @@ int ota_upload_finish(char *errBuf, int errLen)
 
     ESP_LOGW(TAG, "upload OK %u bytes → boot %s (pending-verify until confirm)",
              (unsigned)s_otaWritten, s_otaPart->label);
+    s_otaRebooting = true;
     s_otaActive = false;
     s_otaHandle = 0;
     s_otaPart = NULL;
@@ -694,14 +699,15 @@ void ota_confirm_running(void)
 void ota_selfcheck(bool web_up)
 {
     /* Prefer panel OK + reachable. If the panel probe flakes but the web UI
-     * (or STA) is up, still confirm — otherwise a flaky panel forces rollback
-     * on every reboot after a good OTA. */
-    const bool reachable = web_up || wifi_sta_is_connected();
+     * is reachable over an active network interface (or STA is up), confirm —
+     * otherwise a headless unit without Wi-Fi/SoftAP and a dead panel rolls back. */
+    const bool net_up = wifi_sta_is_connected() || wifi_softap_is_up();
+    const bool reachable = (web_up && net_up) || wifi_sta_is_connected();
     if (!reachable) {
         return;
     }
     if (!app_epd_panel_ok()) {
-        if (!web_up) {
+        if (!(web_up && net_up)) {
             return;
         }
         ESP_LOGW(TAG, "panel self-check failed — confirming via web_up escape");

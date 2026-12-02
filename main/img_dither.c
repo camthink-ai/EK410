@@ -47,13 +47,15 @@
 #define HALF_BYTES ((size_t)LINE_BYTES * NATIVE_H)
 #define HALF_ROWS  (IMG_DITHER_PANEL_H / 2)   /* logical rows driven by one IC half */
 
-/* Soft panel-like RGB of the six inks and the nibble the panel takes for it. */
-static const uint8_t kInkRgb[6][3] = {
-    {22, 22, 22}, {248, 248, 242}, {228, 198, 42}, {188, 42, 40}, {42, 72, 158}, {42, 122, 68},
+/* Calibrated quantization & error-diffusion ink targets (neutral B/W endpoints
+ * + prepped Spectra 6 primaries) matched to Web Console E6_QUANT. */
+static const uint8_t kQuantRgb[6][3] = {
+    {15, 15, 15}, {255, 255, 255}, {251, 213, 3}, {224, 28, 26}, {31, 74, 189}, {26, 137, 63},
 };
 static const uint8_t kInkCode[6] = {0x0, 0x1, 0x2, 0x3, 0x5, 0x6};
 static const uint8_t kInkIndex[16] = {0, 1, 2, 3, 1, 4, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 #define INK_WHITE 0x1
+#define OKLAB_CHROMA_W 12.0f
 
 /* Hard grey lock: channels this far apart or less → black/white only. */
 #define NEUTRAL_SPREAD 32
@@ -62,12 +64,19 @@ static const uint8_t kInkIndex[16] = {0, 1, 2, 3, 1, 4, 5, 1, 1, 1, 1, 1, 1, 1, 
  * fill read as dirt on the panel. */
 #define GREY_WHITE_FROM 205
 
-/* 4 bits a channel: both tables are 8 KB together and stay in the cache. */
-#define LUT_BITS 4
+/* 5 bits a channel (32x32x32 = 32 KB OKLab LUT) fits comfortably in the 90 KB
+ * PSRAM working budget alongside error rows while cutting quantization error. */
+#define LUT_BITS 5
+#define LUT_DIM  (1 << LUT_BITS)
 #define LUT_BYTES (1 << (3 * LUT_BITS))
 #define LUT_SHIFT (8 - LUT_BITS)
 
-/* Same curve the web console applies before it dither: x^0.92, contrast 1.12. */
+static inline int clamp8i(int v)
+{
+    return v < 0 ? 0 : (v > 255 ? 255 : v);
+}
+
+/* Same curve the web console applies before dither: x^0.92, contrast 1.12. */
 static void prep_table(uint8_t *prep)
 {
     for (int c = 0; c < 256; c++) {
@@ -77,20 +86,97 @@ static void prep_table(uint8_t *prep)
     }
 }
 
-/* Nearest ink by the weighted distance the firmware has always used:
- *   (2 + rm/256)·dr² + 4·dg² + (2 + (255 − rm)/256)·db²,  rm = (r + ink_r) / 2
- * written as integers (×512): exact, and no float work per pixel. */
-static uint8_t nearest_ink(int r, int g, int b, int n_inks, const uint8_t ref[][3])
+/* Apply curve + grey-protected gentle chroma boost (+22% ramping spread 24..56). */
+static inline void prep_rgb_sat(const uint8_t *prep, int r, int g, int b,
+                                int *out_r, int *out_g, int *out_b)
 {
-    int32_t best = INT32_MAX;
+    r = prep[r];
+    g = prep[g];
+    b = prep[b];
+    int hi = r > g ? r : g;
+    int lo = r < g ? r : g;
+    if (b > hi) {
+        hi = b;
+    }
+    if (b < lo) {
+        lo = b;
+    }
+    int sp = hi - lo;
+    if (sp >= 24) {
+        int boost = (sp >= 56) ? 56 : (((sp - 24) * 56) >> 5);
+        int y = (r * 77 + g * 150 + b * 29) >> 8;
+        r = clamp8i(r + (((r - y) * boost) >> 8));
+        g = clamp8i(g + (((g - y) * boost) >> 8));
+        b = clamp8i(b + (((b - y) * boost) >> 8));
+    }
+    *out_r = r;
+    *out_g = g;
+    *out_b = b;
+}
+
+static inline float srgb_to_lin_unit(float x)
+{
+    return (x <= 0.04045f) ? (x / 12.92f) : powf((x + 0.055f) / 1.055f, 2.4f);
+}
+
+static inline float fast_cbrt_unit(float x, const float *cbrt_hi, const float *cbrt_lo)
+{
+    if (x <= 0.f) {
+        return 0.f;
+    }
+    if (x >= 1.f) {
+        return 1.f;
+    }
+    if (x < (1.f / 256.f)) {
+        float pos = x * (256.f * 64.f);
+        int idx = (int)pos;
+        if (idx >= 64) {
+            return cbrt_lo[64];
+        }
+        return cbrt_lo[idx] + (pos - (float)idx) * (cbrt_lo[idx + 1] - cbrt_lo[idx]);
+    }
+    float pos = x * 256.f;
+    int idx = (int)pos;
+    if (idx >= 256) {
+        return cbrt_hi[256];
+    }
+    return cbrt_hi[idx] + (pos - (float)idx) * (cbrt_hi[idx + 1] - cbrt_hi[idx]);
+}
+
+/* Linear RGB -> OKLab (Björn Ottosson) using fast piecewise cube-root tables. */
+static inline void lin_to_oklab(float rl, float gl, float bl,
+                                const float *cbrt_hi, const float *cbrt_lo,
+                                float *L, float *a, float *b_out)
+{
+    float l = 0.4122214708f * rl + 0.5363325363f * gl + 0.0514459929f * bl;
+    float m = 0.2119034982f * rl + 0.6806995451f * gl + 0.1073969566f * bl;
+    float s = 0.0883024619f * rl + 0.2817188376f * gl + 0.6299787005f * bl;
+    float l_ = fast_cbrt_unit(l, cbrt_hi, cbrt_lo);
+    float m_ = fast_cbrt_unit(m, cbrt_hi, cbrt_lo);
+    float s_ = fast_cbrt_unit(s, cbrt_hi, cbrt_lo);
+    *L = 0.2104542553f * l_ + 0.7936177850f * m_ - 0.0040720468f * s_;
+    *a = 1.9779984951f * l_ - 2.4285922050f * m_ + 0.4505937099f * s_;
+    *b_out = 0.0259040371f * l_ + 0.7827717662f * m_ - 0.8086757660f * s_;
+}
+
+static void srgb_to_oklab(int r, int g, int b, const float *cbrt_hi, const float *cbrt_lo,
+                          float *L, float *a, float *b_out)
+{
+    lin_to_oklab(srgb_to_lin_unit(r / 255.f),
+                 srgb_to_lin_unit(g / 255.f),
+                 srgb_to_lin_unit(b / 255.f),
+                 cbrt_hi, cbrt_lo, L, a, b_out);
+}
+
+static uint8_t nearest_oklab_ink(float L, float a, float b_lab, const float ink_lab[6][3])
+{
+    float best = 1e30f;
     uint8_t ink = INK_WHITE;
-    for (int i = 0; i < n_inks; i++) {
-        int rm2 = r + ref[i][0];
-        int dr = r - ref[i][0];
-        int dg = g - ref[i][1];
-        int db = b - ref[i][2];
-        int32_t d = (int32_t)(1024 + rm2) * dr * dr + 2048 * dg * dg +
-                    (int32_t)(1534 - rm2) * db * db;
+    for (int i = 0; i < 6; i++) {
+        float dL = L - ink_lab[i][0];
+        float da = a - ink_lab[i][1];
+        float db = b_lab - ink_lab[i][2];
+        float d = dL * dL + OKLAB_CHROMA_W * (da * da + db * db);
         if (d < best) {
             best = d;
             ink = kInkCode[i];
@@ -124,12 +210,26 @@ static texel_t locate(float f, int n)
 {
     texel_t t = {-1, 0};
     if (f >= -0.5f && f <= (float)n - 0.5f) {
-        int base = (int)floorf(f);
-        if (base > n - 1) {
-            base = n - 1;
+        if (f <= 0.f) {
+            t.first = 0;
+            t.next_weight = 0;
+            return t;
         }
-        t.next_weight = (uint8_t)((int)((f - base) * 256.f + 0.5f) & 255);
-        t.first = (int16_t)(base < 0 ? 0 : base);
+        if (f >= (float)(n - 1)) {
+            t.first = (int16_t)(n - 1);
+            t.next_weight = 0;
+            return t;
+        }
+        int base = (int)floorf(f);
+        int w = (int)((f - (float)base) * 256.f + 0.5f);
+        if (w >= 256) {
+            w = 0;
+            if (base < n - 1) {
+                base++;
+            }
+        }
+        t.first = (int16_t)base;
+        t.next_weight = (uint8_t)w;
     }
     return t;
 }
@@ -139,26 +239,28 @@ int img_dither_native_o(const uint8_t *rgb, int w, int h, int orient, int grid_w
 {
     if (!rgb || !frame || !alloc || w < 1 || h < 1 || w > 32767 || h > 32767 ||
         grid_w < 1 || grid_h < 1 || grid_w > IMG_DITHER_PANEL_W ||
-        IMG_DITHER_PANEL_W % grid_w != 0 || IMG_DITHER_PANEL_H % grid_h != 0) {
+        IMG_DITHER_PANEL_W % grid_w != 0 ||
+        (grid_h != IMG_DITHER_PANEL_H && grid_h * 2 != IMG_DITHER_PANEL_H)) {
         return -1;
     }
     const int step_x = IMG_DITHER_PANEL_W / grid_w;    /* panel pixels a dot covers */
     const int step_y = IMG_DITHER_PANEL_H / grid_h;
 
     /* The EXIF orientation: how the stored picture has to be turned to stand
-     * upright. 5–8 swap rows and columns; in (orient − 1) bit 0 mirrors left
-     * and right, bit 1 top and bottom. It is applied where the source is
-     * sampled — no second buffer, whatever the size of the picture. */
+     * upright. 5–8 swap rows and columns; in EXIF Tag 0x0112 (orient − 1),
+     * bit 1 mirrors top/bottom, while horizontal mirror is (bit 0 ^ bit 1).
+     * Applied where the source is sampled — no second buffer. */
     if (orient < 1 || orient > 8) {
         orient = 1;
     }
     const int swap = orient >= 5;
-    const int flip_x = (orient - 1) & 1, flip_y = (orient - 1) & 2;
+    const int flip_x = ((orient - 1) & 1) ^ (((orient - 1) >> 1) & 1);
+    const int flip_y = (orient - 1) & 2;
     const int uw = swap ? h : w, uh = swap ? w : h;   /* as it will be shown */
 
-    /* [ink table][neutral table][two error columns][source row of every dither
-     * row][source column of every dither column][one output line per IC half] */
-    const size_t err_off = 2 * LUT_BYTES;
+    /* [5-bit OKLab ink table (32 KB)][two error columns][source row of every
+     * dither row][source column of every dither column][one output line per IC half] */
+    const size_t err_off = LUT_BYTES;
     const size_t err_bytes = (size_t)grid_h * 3 * sizeof(int16_t);
     const size_t row_off = err_off + 2 * err_bytes;
     const size_t col_off = row_off + (size_t)grid_h * sizeof(texel_t);
@@ -167,8 +269,7 @@ int img_dither_native_o(const uint8_t *rgb, int w, int h, int orient, int grid_w
     if (!work) {
         return -1;
     }
-    uint8_t *lut = work;                    /* every ink        */
-    uint8_t *nlut = work + LUT_BYTES;       /* black or white   */
+    uint8_t *lut = work;                    /* 32³ OKLab ink LUT */
     int16_t *err_a = (int16_t *)(work + err_off);
     int16_t *err_b = err_a + (size_t)grid_h * 3;
     const texel_t *rows = (const texel_t *)(work + row_off);
@@ -178,30 +279,36 @@ int img_dither_native_o(const uint8_t *rgb, int w, int h, int orient, int grid_w
 
     uint8_t prep[256];
     prep_table(prep);
-    /* The inks go through the same curve as the picture. Comparing a prepped
-     * pixel with the raw ink colours left every pixel of a pure-colour area a
-     * few levels of "error" that the diffusion had to carry on: values
-     * saturated within tens of pixels, and a saturated area pushed a constant
-     * stream of error into the first column of its neighbour — 190 stray blue
-     * dots in a green block next to a blue one. */
-    uint8_t ink_prep[6][3], white_prep[3] = {248, 248, 248};
+    const int bw_luma0 = kQuantRgb[0][0] * 299 + kQuantRgb[0][1] * 587 + kQuantRgb[0][2] * 114;
+    const int bw_luma1 = kQuantRgb[1][0] * 299 + kQuantRgb[1][1] * 587 + kQuantRgb[1][2] * 114;
+    const int bw_thresh = (bw_luma0 + bw_luma1) / 2;
+
+    float lin32[LUT_DIM];
+    float cbrt_hi[257], cbrt_lo[65];
+    for (int i = 0; i < LUT_DIM; i++) {
+        int v = (i << LUT_SHIFT) + (1 << (LUT_SHIFT - 1));
+        lin32[i] = srgb_to_lin_unit(v / 255.f);
+    }
+    for (int k = 0; k <= 256; k++) {
+        cbrt_hi[k] = cbrtf((float)k / 256.f);
+    }
+    for (int k = 0; k <= 64; k++) {
+        cbrt_lo[k] = cbrtf((float)k / (256.f * 64.f));
+    }
+    float ink_lab[6][3];
     for (int i = 0; i < 6; i++) {
-        for (int c = 0; c < 3; c++) {
-            ink_prep[i][c] = prep[kInkRgb[i][c]];
-        }
+        srgb_to_oklab(kQuantRgb[i][0], kQuantRgb[i][1], kQuantRgb[i][2],
+                      cbrt_hi, cbrt_lo, &ink_lab[i][0], &ink_lab[i][1], &ink_lab[i][2]);
     }
-    for (int c = 0; c < 3; c++) {
-        white_prep[c] = prep[white_prep[c]];
-    }
-    for (int ri = 0; ri < (1 << LUT_BITS); ri++) {
-        for (int gi = 0; gi < (1 << LUT_BITS); gi++) {
-            for (int bi = 0; bi < (1 << LUT_BITS); bi++) {
-                size_t i = ((size_t)ri << (2 * LUT_BITS)) | ((size_t)gi << LUT_BITS) | bi;
-                int r = (ri << LUT_SHIFT) + (1 << (LUT_SHIFT - 1));
-                int g = (gi << LUT_SHIFT) + (1 << (LUT_SHIFT - 1));
-                int b = (bi << LUT_SHIFT) + (1 << (LUT_SHIFT - 1));
-                lut[i] = nearest_ink(r, g, b, 6, ink_prep);
-                nlut[i] = nearest_ink(r, g, b, 2, ink_prep);
+    for (int ri = 0; ri < LUT_DIM; ri++) {
+        const float rl = lin32[ri];
+        for (int gi = 0; gi < LUT_DIM; gi++) {
+            const float gl = lin32[gi];
+            const size_t row_base = ((size_t)ri << (2 * LUT_BITS)) | ((size_t)gi << LUT_BITS);
+            for (int bi = 0; bi < LUT_DIM; bi++) {
+                float L, a, b_lab;
+                lin_to_oklab(rl, gl, lin32[bi], cbrt_hi, cbrt_lo, &L, &a, &b_lab);
+                lut[row_base | (size_t)bi] = nearest_oklab_ink(L, a, b_lab, ink_lab);
             }
         }
     }
@@ -224,7 +331,7 @@ int img_dither_native_o(const uint8_t *rgb, int w, int h, int orient, int grid_w
     }
     memset(err_a, 0, 2 * err_bytes);        /* the first column starts clean */
 
-    const int soft_cap = 210;
+    const int soft_cap = 180;
     /* A byte of the frame holds two neighbouring logical rows; on a 800×600
      * grid it holds the four rows of one dot. Both index runs go downwards. */
     const int up_base = HALF_ROWS - 1, lo_base = HALF_ROWS / 2 - 1;
@@ -264,7 +371,8 @@ int img_dither_native_o(const uint8_t *rgb, int w, int h, int orient, int grid_w
                 const uint8_t *p11 = rgb + (size_t)ra1 * da + (size_t)cb1 * db;
                 const int16_t *e = cur + (size_t)gy * 3;
 #define BILINEAR(c) (((p00[c] * wx + p01[c] * tx) * wy + (p10[c] * wx + p11[c] * tx) * ty) >> 16)
-                const int sr = prep[BILINEAR(0)], sg = prep[BILINEAR(1)], sb = prep[BILINEAR(2)];
+                int sr, sg, sb;
+                prep_rgb_sat(prep, BILINEAR(0), BILINEAR(1), BILINEAR(2), &sr, &sg, &sb);
 #undef BILINEAR
                 int r = sr + e[0];
                 int g = sg + e[1];
@@ -296,17 +404,21 @@ int img_dither_native_o(const uint8_t *rgb, int w, int h, int orient, int grid_w
                 if (!source_is_grey(sr, sg, sb)) {
                     const uint8_t *prgb;
                     ink = lut[idx];
-                    prgb = ink_prep[kInkIndex[ink]];
-                    er = r - prgb[0];
-                    eg = g - prgb[1];
-                    eb = b - prgb[2];
+                    prgb = kQuantRgb[kInkIndex[ink]];
+                    int dr = ((r - prgb[0]) * 235) >> 8;
+                    int dg = ((g - prgb[1]) * 235) >> 8;
+                    int db = ((b - prgb[2]) * 235) >> 8;
+                    int ey = (dr * 77 + dg * 150 + db * 29) >> 8;
+                    er = ey + (((dr - ey) * 3) >> 2);
+                    eg = ey + (((dg - ey) * 3) >> 2);
+                    eb = ey + (((db - ey) * 3) >> 2);
                 } else if ((sr + sg + sb) / 3 >= GREY_WHITE_FROM) {
                     ink = INK_WHITE;
                     er = eg = eb = 0;
                 } else {
                     const uint8_t *prgb;
-                    ink = nlut[idx];
-                    prgb = (ink == INK_WHITE) ? white_prep : ink_prep[0];
+                    ink = ((r * 299 + g * 587 + b * 114) >= bw_thresh) ? INK_WHITE : 0x0;
+                    prgb = kQuantRgb[(ink == INK_WHITE) ? 1 : 0];
                     er = r - prgb[0];
                     eg = g - prgb[1];
                     eb = b - prgb[2];
@@ -331,9 +443,9 @@ int img_dither_native_o(const uint8_t *rgb, int w, int h, int orient, int grid_w
     do {                                                                                            \
         if ((yy) >= 0 && (yy) < grid_h) {                                                           \
             int16_t *q = (col) + (size_t)(yy) * 3;                                                  \
-            q[0] = (int16_t)(q[0] + er * (num) / 16);                                               \
-            q[1] = (int16_t)(q[1] + eg * (num) / 16);                                               \
-            q[2] = (int16_t)(q[2] + eb * (num) / 16);                                               \
+            q[0] = (int16_t)(q[0] + ((er * (num)) >> 4));                                           \
+            q[1] = (int16_t)(q[1] + ((eg * (num)) >> 4));                                           \
+            q[2] = (int16_t)(q[2] + ((eb * (num)) >> 4));                                           \
         }                                                                                           \
     } while (0)
                 ADD_ERR(cur, ahead, 7);

@@ -5,7 +5,7 @@
 #include "splash.h"
 #include "splash_logo_data.h"
 #include "app_epd.h"
-#include "EPD709.h"
+#include "epd709.h"
 #include "esp_log.h"
 
 #define TAG "-->SPLASH"

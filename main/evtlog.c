@@ -216,21 +216,22 @@ static int persist_hdr(void)
         return -1;
     }
 
-    evtlog_hdr_t hdr = { 0 };
-    memcpy(hdr.magic, HDR_MAGIC, 4);
-    hdr.ver = HDR_VER;
-    hdr.bytes = s_bytes;
-    hdr.seq = s_seq;
-    if (esp_partition_write(s_part, 0, &hdr, sizeof(hdr)) != ESP_OK) {
-        free(slice);
-        return -1;
-    }
+    /* Restore sector-0 body first, then write header as commit marker. */
     if (keep > 0 &&
         esp_partition_write(s_part, HDR_SIZE, slice, keep) != ESP_OK) {
         free(slice);
         return -1;
     }
     free(slice);
+
+    evtlog_hdr_t hdr = { 0 };
+    memcpy(hdr.magic, HDR_MAGIC, 4);
+    hdr.ver = HDR_VER;
+    hdr.bytes = s_bytes;
+    hdr.seq = s_seq;
+    if (esp_partition_write(s_part, 0, &hdr, sizeof(hdr)) != ESP_OK) {
+        return -1;
+    }
     return 0;
 }
 
@@ -256,19 +257,24 @@ static size_t filter_payload(char *buf, size_t len, size_t cap)
 
     if (age) {
         size_t line = keep_from;
+        size_t age_drop_to = keep_from;
         while (line < len) {
             size_t end = line;
             while (end < len && buf[end] != '\n') {
                 end++;
             }
             time_t ts = parse_iso_line_prefix(buf + line, end - line);
-            if (ts > 0 && ts < cut) {
-                line = (end < len) ? end + 1 : end;
-                keep_from = line;
-                continue;
+            size_t next = (end < len) ? end + 1 : end;
+            if (ts > 0) {
+                if (ts < cut) {
+                    age_drop_to = next;
+                } else {
+                    break;
+                }
             }
-            break;
+            line = next;
         }
+        keep_from = age_drop_to;
     }
 
     if (keep_from == 0) {
@@ -294,6 +300,7 @@ static int read_all(char **out, size_t *out_len)
         free(buf);
         return -1;
     }
+    buf[s_bytes] = '\0';
     *out = buf;
     *out_len = s_bytes;
     return 0;
@@ -328,6 +335,7 @@ static int compact_with_extra(const char *extra, size_t extra_len)
         memcpy(buf + n, extra, extra_len);
         n += extra_len;
     }
+    buf[n] = '\0';
     n = filter_payload(buf, n, EVTLOG_CAP_BYTES);
     int rc = rewrite_payload(buf, n, s_seq + (extra_len ? 1 : 0));
     free(buf);
@@ -337,9 +345,13 @@ static int compact_with_extra(const char *extra, size_t extra_len)
 /**
  * After a crash, header.bytes may lag body writes. Scan past the header
  * length for non-erased flash and truncate to the last complete line.
+ * Sets *has_dirty_tail when non-0xFF bytes remain past the returned length.
  */
-static uint32_t recover_length(uint32_t hdr_bytes)
+static uint32_t recover_length(uint32_t hdr_bytes, bool *has_dirty_tail)
 {
+    if (has_dirty_tail) {
+        *has_dirty_tail = false;
+    }
     if (!s_part) {
         return 0;
     }
@@ -381,6 +393,9 @@ static uint32_t recover_length(uint32_t hdr_bytes)
     while (scan > hdr_bytes) {
         uint8_t b = 0;
         if (esp_partition_read(s_part, HDR_SIZE + scan - 1, &b, 1) != ESP_OK) {
+            if (has_dirty_tail) {
+                *has_dirty_tail = true;
+            }
             return hdr_bytes;
         }
         if (b == '\n') {
@@ -390,7 +405,13 @@ static uint32_t recover_length(uint32_t hdr_bytes)
     }
     if (scan == hdr_bytes && last > hdr_bytes) {
         /* No newline in recovered region — discard it. */
+        if (has_dirty_tail) {
+            *has_dirty_tail = true;
+        }
         return hdr_bytes;
+    }
+    if (last > scan && has_dirty_tail) {
+        *has_dirty_tail = true;
     }
     return (uint32_t)scan;
 }
@@ -473,12 +494,22 @@ void evtlog_init(void)
                  (unsigned)s_part->size);
         s_bytes = 0;
         s_seq = 0;
-        rewrite_payload("", 0, 0);
+        if (rewrite_payload("", 0, 0) != 0) {
+            ESP_LOGE(TAG, "evtlog initial erase/write failed — disabled");
+            return;
+        }
     } else {
         s_seq = hdr.seq;
-        uint32_t recovered = recover_length(hdr.bytes);
+        bool dirty_tail = false;
+        uint32_t recovered = recover_length(hdr.bytes, &dirty_tail);
         s_bytes = recovered;
-        if (recovered != hdr.bytes) {
+        if (dirty_tail) {
+            ESP_LOGW(TAG, "dirty tail past %u bytes — compacting partition",
+                     (unsigned)recovered);
+            if (compact_with_extra(NULL, 0) != 0) {
+                ESP_LOGW(TAG, "dirty tail compact failed");
+            }
+        } else if (recovered != hdr.bytes) {
             ESP_LOGW(TAG, "recovered length %u → %u (power-loss tail)",
                      (unsigned)hdr.bytes, (unsigned)recovered);
             (void)persist_hdr();

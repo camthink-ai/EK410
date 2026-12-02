@@ -21,6 +21,7 @@ extern "C" {
 #define WIFI_STA_CONNECTED_BIT BIT2
 #define WIFI_STA_FAIL_BIT      BIT3
 #define WIFI_SCAN_DONE_BIT     BIT4
+#define WIFI_STA_ABORT_BIT     BIT5
 
 typedef enum {
     WIFI_STA_IDLE = 0,
@@ -40,6 +41,10 @@ bool wifi_sta_try_connect(const char *ssid, const char *password, int timeout_ms
 
 /* Re-apply credentials already stored in NVS (e.g. after a failed try). */
 bool wifi_sta_reconnect_saved(int timeout_ms);
+/** Interrupt an in-flight wifi_sta_try_connect() wait (e.g. BLE teardown). */
+void wifi_sta_abort_wait(void);
+/** Disconnect STA and clear active driver config (rollback when unprovisioned). */
+void wifi_sta_disconnect_and_clear(void);
 
 wifi_sta_state_t wifi_sta_get_state(void);
 const char *wifi_sta_state_str(void);
@@ -131,6 +136,12 @@ void wifi_throughput_boost(bool enable);
  * beacon and a lost one for the TCP timer. Cheap: call it per request.
  */
 void wifi_radio_awake_kick(void);
+
+/**
+ * Re-evaluate modem sleep against the current power mode (e.g. after switching
+ * between always-on and timed/hibernate sleep policy).
+ */
+void wifi_ps_refresh(void);
 
 /**
  * Resync power-save state after an external esp_wifi_start() (e.g. sleep abort

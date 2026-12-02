@@ -38,11 +38,14 @@ static void led_hw(uint8_t r, uint8_t g, uint8_t b)
     if (s_hw_valid && s_hw_r == r && s_hw_g == g && s_hw_b == b) {
         return;
     }
-    (void)board_ioext_led_rgb(r, g, b);
-    s_hw_r = r;
-    s_hw_g = g;
-    s_hw_b = b;
-    s_hw_valid = true;
+    if (board_ioext_led_rgb(r, g, b) == ESP_OK) {
+        s_hw_r = r;
+        s_hw_g = g;
+        s_hw_b = b;
+        s_hw_valid = true;
+    } else {
+        s_hw_valid = false;
+    }
 }
 
 static void led_apply(const led_state_t *st, int tick)
@@ -103,7 +106,7 @@ void led_open(void)
     }
     s_base.mode = LED_OFF;
     s_ready = true;
-    xTaskCreate(led_task, "led", 2048, NULL, 3, NULL);
+    xTaskCreate(led_task, "led", 1536, NULL, 3, NULL);
     ESP_LOGI(TAG, "status LED ready (AW9523B RGB)");
 }
 
@@ -126,6 +129,16 @@ static void set_state(led_state_t *slot, uint32_t *ticks,
 
 void led_set(uint8_t r, uint8_t g, uint8_t b, led_mode_t mode)
 {
+    if (mode == LED_OFF && s_ready && s_mutex) {
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        s_base.r = r;
+        s_base.g = g;
+        s_base.b = b;
+        s_base.mode = mode;
+        s_pulseTicks = 0;
+        xSemaphoreGive(s_mutex);
+        return;
+    }
     set_state(&s_base, NULL, r, g, b, mode, 0);
 }
 

@@ -579,6 +579,8 @@ def main() -> int:
 
     def step_mqtt_disable_busy_status():
         """Disable MQTT while idle should succeed; response shape validated."""
+        time.sleep(1.5)
+        wait_http_ready(host, 15)
         st, j, _ = softap_suite.post_ctprov(
             host,
             {"id": 90, "op": "config.get", "data": {}},

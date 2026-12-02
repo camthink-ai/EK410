@@ -32,7 +32,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(ROOT, "tools", "tests")
 
 
-def run_c_test(work, name, sources, libs=()):
+def run_c_test(work, name, sources, libs=(), extra_inc=(), extra_flags=()):
     """sources: file names under main/, or paths under tools/."""
     cc = os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc")
     if not cc:
@@ -41,8 +41,11 @@ def run_c_test(work, name, sources, libs=()):
     main_dir = os.path.join(ROOT, "main")
     files = [os.path.join(ROOT, s) if s.startswith("tools/") else os.path.join(main_dir, s)
              for s in sources]
-    cmd = [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1",
-           "-I", os.path.join(TESTS, "stub"), "-I", main_dir] + files + ["-o", exe] + list(libs)
+    incs = []
+    for d in extra_inc:
+        incs += ["-I", os.path.join(ROOT, d)]
+    incs += ["-I", os.path.join(TESTS, "stub"), "-I", main_dir]
+    cmd = [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1"] + list(extra_flags) + incs + files + ["-o", exe] + list(libs)
     p = subprocess.run(cmd, capture_output=True, text=True)
     if p.returncode != 0:
         return "fail", "compile failed: " + (p.stderr.strip().splitlines() or ["?"])[0][:160]
@@ -80,9 +83,20 @@ def main():
         results.append(("img_dither_exif", *run_c_test(
             work, "img_dither_exif", ["img_dither.c", "tools/tests/test_img_dither_orient.c"],
             ["-lm"])))
-        for name in ("test_frame_convert.py", "test_img_dither_layout.py", "test_console_dither.py",
-                     "test_qa_lib.py", "test_web.py", "test_fonts.py", "test_repo.py",
-                     "test_factory_api.py", "test_soak_dryrun.py"):
+        results.append(("ct_prov_frag", *run_c_test(
+            work, "ct_prov_frag", ["ct_prov_frag.c", "tools/tests/test_ct_prov_frag.c"])))
+        results.append(("url_guard", *run_c_test(
+            work, "url_guard", ["url_guard.c", "tools/tests/test_url_guard.c"],
+            extra_inc=["tools/tests/stub_net"],
+            extra_flags=["-D_POSIX_C_SOURCE=200809L", "-D_DARWIN_C_SOURCE"])))
+        results.append(("canvas", *run_c_test(
+            work, "canvas", ["canvas.c", "qrcodegen.c", "font_hz16.c", "tools/tests/test_canvas.c"],
+            extra_inc=["tools/tests/stub_canvas"],
+            extra_flags=["-D_POSIX_C_SOURCE=200809L", "-D_DARWIN_C_SOURCE"])))
+        for name in ("test_frame_convert.py", "test_img_dither_layout.py", "test_exif_pillow.py",
+                     "test_console_dither.py", "test_qa_lib.py", "test_web.py", "test_fonts.py",
+                     "test_repo.py", "test_factory_api.py", "test_firmware_invariants.py",
+                     "test_soak_dryrun.py"):
             results.append((name[5:-3], *run_py_test(name, env)))
 
     width = max(len(n) for n, _, _ in results)

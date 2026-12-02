@@ -38,6 +38,7 @@ Then serve it:  python3 -m http.server 8000  (in the same directory)
 """
 import argparse
 import array
+import math
 from PIL import Image, ImageOps
 
 PANEL_W, PANEL_H = 1600, 1200  # logical landscape
@@ -145,13 +146,94 @@ def _clamp8(v):
 
 def _lift(c):
     """prepEinkSample.lift: x^0.92 (slight shadow lift), then 1.12 contrast."""
-    x = c / 255.0
-    x = min(1.0, max(0.0, x)) ** 0.92
+    x = min(1.0, max(0.0, c / 255.0)) ** 0.92
     x = (x - 0.5) * 1.12 + 0.5
-    return _clamp8(x * 255.0)
+    return int(_clamp8(int(min(1.0, max(0.0, x)) * 255.0 + 0.5)))
 
 
 _LIFT = tuple(_lift(c) for c in range(256))   # of whole source bytes
+
+
+def _srgb_to_lin(c):
+    u = c / 255.0
+    return u / 12.92 if u <= 0.04045 else ((u + 0.055) / 1.055) ** 2.4
+
+
+def _cbrt(x):
+    return math.cbrt(x) if hasattr(math, "cbrt") else (x ** (1.0 / 3.0))
+
+
+def _rgb_to_oklab(r, g, b):
+    rl, gl, bl = _srgb_to_lin(r), _srgb_to_lin(g), _srgb_to_lin(b)
+    l_ = _cbrt(max(0.0, 0.4122214708 * rl + 0.5363325363 * gl + 0.0514459929 * bl))
+    m_ = _cbrt(max(0.0, 0.2119034982 * rl + 0.6806995451 * gl + 0.1073969566 * bl))
+    s_ = _cbrt(max(0.0, 0.0883024619 * rl + 0.2817188376 * gl + 0.6299787005 * bl))
+    return (
+        0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+        1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+        0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_,
+    )
+
+
+# Neutral B/W endpoints + calibrated Spectra 6 chromatic primaries for OKLab
+# LUT and error-diffusion targets (matching main/www/index.html E6_QUANT).
+E6_QUANT = (
+    (15, 15, 15),
+    (255, 255, 255),
+    (251, 213, 3),
+    (224, 28, 26),
+    (31, 74, 189),
+    (26, 137, 63),
+)
+E6_OKLAB_WC = 12.0
+
+
+def _prep_sat(r, g, b, sat_boost=0.22):
+    pr = _LIFT[int(_clamp8(int(r)))]
+    pg = _LIFT[int(_clamp8(int(g)))]
+    pb = _LIFT[int(_clamp8(int(b)))]
+    boost_q = int(sat_boost * 256 + 0.5)
+    if boost_q > 0:
+        hi = max(pr, pg, pb)
+        lo = min(pr, pg, pb)
+        sp = hi - lo
+        if sp >= 24:
+            b_q = boost_q if sp >= 56 else ((sp - 24) * boost_q) >> 5
+            y = (pr * 77 + pg * 150 + pb * 29) >> 8
+            pr = int(_clamp8(pr + (((pr - y) * b_q) >> 8)))
+            pg = int(_clamp8(pg + (((pg - y) * b_q) >> 8)))
+            pb = int(_clamp8(pb + (((pb - y) * b_q) >> 8)))
+    return pr, pg, pb
+
+
+_CONSOLE_LUT_CACHE = {}
+
+
+def _console_lut():
+    if 0 in _CONSOLE_LUT_CACHE:
+        return _CONSOLE_LUT_CACHE[0]
+    ink_lab = [_rgb_to_oklab(*rgb) for rgb in E6_QUANT]
+    lut = bytearray(32 * 32 * 32)
+    idx = 0
+    for ri in range(32):
+        rc = (ri << 3) + 4
+        for gi in range(32):
+            gc = (gi << 3) + 4
+            for bi in range(32):
+                L, a, b = _rgb_to_oklab(rc, gc, (bi << 3) + 4)
+                best, bd = 1, 1e30
+                for i in range(6):
+                    dL = L - ink_lab[i][0]
+                    da = a - ink_lab[i][1]
+                    db = b - ink_lab[i][2]
+                    d = dL * dL + E6_OKLAB_WC * (da * da + db * db)
+                    if d < bd:
+                        bd, best = d, i
+                lut[idx] = best
+                idx += 1
+    res = (bytes(lut), E6_QUANT, 135000.0)
+    _CONSOLE_LUT_CACHE[0] = res
+    return res
 
 
 def _redmean2(r, g, b, pr, pg, pb):
@@ -200,65 +282,99 @@ def dither_e6(rgb, w, h, grey_neutral=True, neutral_spread=NEUTRAL_SPREAD, white
                       no error carried — a halftone screen instead of grain."""
     # SoftAP ditherE6Buffer keeps the working buffer in Float32Array; use the
     # same width so grey_neutral=False stays pixel-identical to the page.
-    if grey_neutral:
-        buf = [float(v) for v in rgb]
-        err = [0.0] * (w * h * 3)
-    else:
-        buf = array.array("f", (float(v) for v in rgb))
-        err = None
     codes = bytearray(w * h)
-    lift = _lift
     clamp = _clamp8
     end = w * h
 
-    if grey_neutral:
-        bayer = _BAYER8 if pattern == "bayer" else None
-
-        def pick(x, y, p, ltr):
-            q = p * 3
-            sr, sg, sb = _LIFT[rgb[q]], _LIFT[rgb[q + 1]], _LIFT[rgb[q + 2]]
-            s_hi = max(sr, sg, sb)
-            s_lo = min(sr, sg, sb)
-            as_grey = (s_hi - s_lo) < neutral_spread
-            if as_grey:
-                # Grey is decided on the picture, not on the corrected value.
-                v = (sr + sg + sb) / 3.0
-                if white_from is not None and v >= white_from:
-                    codes[y * w + x] = 0x1     # a light grey is the paper: clean, and no error
-                    return 0x1, 0.0, 0.0, 0.0
-                if black_to is not None and v <= black_to:
-                    codes[y * w + x] = 0x0
-                    return 0x0, 0.0, 0.0, 0.0
-                if bayer is not None:
-                    # regular dots: the pattern carries the tone, nothing to diffuse
-                    ink = 0x1 if v > bayer[y & 7][x & 7] else 0x0
-                    codes[y * w + x] = ink
-                    return ink, 0.0, 0.0, 0.0
-                r = clamp(sr + err[q])
-                g = clamp(sg + err[q + 1])
-                b = clamp(sb + err[q + 2])
-                if _redmean2(r, g, b, *WHITE_RGB) < _redmean2(r, g, b, *BLACK_RGB):
-                    ink, br, bg, bb = 0x1, *NEUTRAL_WHITE
+    if not grey_neutral:
+        lut, ink_ref, _ = _console_lut()
+        ink_codes = tuple(c for c, _ in E6_INK)
+        total = w * h
+        src_prep = bytearray(total * 3)
+        for i in range(total):
+            p = i * 3
+            sr, sg, sb = _prep_sat(rgb[p], rgb[p + 1], rgb[p + 2], 0.22)
+            src_prep[p] = sr
+            src_prep[p + 1] = sg
+            src_prep[p + 2] = sb
+        err = array.array("f", (0.0 for _ in range(total * 3)))
+        err_damp, chrom_damp, cap = 0.92, 0.75, 180.0
+        for y in range(h):
+            ltr = (y % 2) == 0
+            row = y * w
+            nrow = row + w
+            for x in (range(w) if ltr else range(w - 1, -1, -1)):
+                idx_pix = row + x
+                p = idx_pix * 3
+                r = clamp(src_prep[p] + err[p])
+                g = clamp(src_prep[p + 1] + err[p + 1])
+                b = clamp(src_prep[p + 2] + err[p + 2])
+                li = ((int(r) >> 3) << 10) | ((int(g) >> 3) << 5) | (int(b) >> 3)
+                ink_idx = lut[li]
+                ref = ink_ref[ink_idx]
+                codes[idx_pix] = ink_codes[ink_idx]
+                dr = (r - ref[0]) * err_damp
+                dg = (g - ref[1]) * err_damp
+                db = (b - ref[2]) * err_damp
+                ey = 0.299 * dr + 0.587 * dg + 0.114 * db
+                er = ey + (dr - ey) * chrom_damp
+                eg = ey + (dg - ey) * chrom_damp
+                eb = ey + (db - ey) * chrom_damp
+                er = cap if er > cap else (-cap if er < -cap else er)
+                eg = cap if eg > cap else (-cap if eg < -cap else eg)
+                eb = cap if eb > cap else (-cap if eb < -cap else eb)
+                if ltr:
+                    step = ((1, row, 7), (-1, nrow, 3), (0, nrow, 5), (1, nrow, 1))
                 else:
-                    ink, br, bg, bb = 0x0, *BLACK_RGB
+                    step = ((-1, row, 7), (1, nrow, 3), (0, nrow, 5), (-1, nrow, 1))
+                for dx, base, w16 in step:
+                    xx = x + dx
+                    if xx < 0 or xx >= w or base >= end:
+                        continue
+                    q = (base + xx) * 3
+                    f = w16 / 16.0
+                    err[q] += er * f
+                    err[q + 1] += eg * f
+                    err[q + 2] += eb * f
+        return codes
+
+    err = [0.0] * (w * h * 3)
+    bayer = _BAYER8 if pattern == "bayer" else None
+
+    def pick(x, y, p, ltr):
+        q = p * 3
+        sr, sg, sb = _LIFT[rgb[q]], _LIFT[rgb[q + 1]], _LIFT[rgb[q + 2]]
+        s_hi = max(sr, sg, sb)
+        s_lo = min(sr, sg, sb)
+        as_grey = (s_hi - s_lo) < neutral_spread
+        if as_grey:
+            # Grey is decided on the picture, not on the corrected value.
+            v = (sr + sg + sb) / 3.0
+            if white_from is not None and v >= white_from:
+                codes[y * w + x] = 0x1     # a light grey is the paper: clean, and no error
+                return 0x1, 0.0, 0.0, 0.0
+            if black_to is not None and v <= black_to:
+                codes[y * w + x] = 0x0
+                return 0x0, 0.0, 0.0, 0.0
+            if bayer is not None:
+                # regular dots: the pattern carries the tone, nothing to diffuse
+                ink = 0x1 if v > bayer[y & 7][x & 7] else 0x0
+                codes[y * w + x] = ink
+                return ink, 0.0, 0.0, 0.0
+            r = clamp(sr + err[q])
+            g = clamp(sg + err[q + 1])
+            b = clamp(sb + err[q + 2])
+            if _redmean2(r, g, b, *WHITE_RGB) < _redmean2(r, g, b, *BLACK_RGB):
+                ink, br, bg, bb = 0x1, *NEUTRAL_WHITE
             else:
-                r = clamp(sr + err[q])
-                g = clamp(sg + err[q + 1])
-                b = clamp(sb + err[q + 2])
-                ink, br, bg, bb = _nearest_ink(r, g, b)
-            codes[y * w + x] = ink
-            return ink, _soft(r - br), _soft(g - bg), _soft(b - bb)
-        target = err
-    else:
-        def pick(x, y, p, ltr):
-            q = p * 3
-            r = lift(buf[q])
-            g = lift(buf[q + 1])
-            b = lift(buf[q + 2])
+                ink, br, bg, bb = 0x0, *BLACK_RGB
+        else:
+            r = clamp(sr + err[q])
+            g = clamp(sg + err[q + 1])
+            b = clamp(sb + err[q + 2])
             ink, br, bg, bb = _nearest_ink(r, g, b)
-            codes[y * w + x] = ink
-            return ink, _soft(r - br), _soft(g - bg), _soft(b - bb)
-        target = buf
+        codes[y * w + x] = ink
+        return ink, _soft(r - br), _soft(g - bg), _soft(b - bb)
 
     for y in range(h):
         ltr = (y % 2) == 0
@@ -276,16 +392,9 @@ def dither_e6(rgb, w, h, grey_neutral=True, neutral_spread=NEUTRAL_SPREAD, white
                     continue
                 q = (base + xx) * 3
                 f = w16 / 16.0
-                if grey_neutral:
-                    # the buffer is the error alone: signed, never clamped here
-                    target[q] += er * f
-                    target[q + 1] += eg * f
-                    target[q + 2] += eb * f
-                else:
-                    # the console's buffer is the next pixel's value: clamp8()
-                    target[q] = clamp(target[q] + er * f)
-                    target[q + 1] = clamp(target[q + 1] + eg * f)
-                    target[q + 2] = clamp(target[q + 2] + eb * f)
+                err[q] += er * f
+                err[q + 1] += eg * f
+                err[q + 2] += eb * f
     return codes
 
 

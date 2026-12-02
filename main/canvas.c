@@ -19,7 +19,7 @@
 #include "app_epd.h"
 #include "font8x16.h"
 #include "font_hz16.h"
-#include "EPD709.h"
+#include "epd709.h"
 
 #define TAG "-->CVS"
 
@@ -283,21 +283,31 @@ static int utf8_decode(const char *s, int *advance, uint32_t *cp)
         *advance = 1;
         return 0;
     }
-    if ((p[0] & 0xE0) == 0xC0 && p[1]) {
-        *cp = ((p[0] & 0x1F) << 6) | (p[1] & 0x3F);
-        *advance = 2;
-        return 0;
-    }
-    if ((p[0] & 0xF0) == 0xE0 && p[1] && p[2]) {
-        *cp = ((p[0] & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F);
-        *advance = 3;
-        return 0;
-    }
-    if ((p[0] & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) {
-        *cp = ((uint32_t)(p[0] & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) |
-              ((uint32_t)(p[2] & 0x3F) << 6) | (p[3] & 0x3F);
-        *advance = 4;
-        return 0;
+    if ((p[0] & 0xE0) == 0xC0 && (p[1] & 0xC0) == 0x80) {
+        uint32_t v = ((uint32_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F);
+        if (v >= 0x80) {
+            *cp = v;
+            *advance = 2;
+            return 0;
+        }
+    } else if ((p[0] & 0xF0) == 0xE0 && (p[1] & 0xC0) == 0x80 &&
+               (p[2] & 0xC0) == 0x80) {
+        uint32_t v = ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) |
+                     (p[2] & 0x3F);
+        if (v >= 0x800 && (v < 0xD800 || v > 0xDFFF)) {
+            *cp = v;
+            *advance = 3;
+            return 0;
+        }
+    } else if ((p[0] & 0xF8) == 0xF0 && (p[1] & 0xC0) == 0x80 &&
+               (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) {
+        uint32_t v = ((uint32_t)(p[0] & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) |
+                     ((uint32_t)(p[2] & 0x3F) << 6) | (p[3] & 0x3F);
+        if (v >= 0x10000 && v <= 0x10FFFF) {
+            *cp = v;
+            *advance = 4;
+            return 0;
+        }
     }
     *cp = '?';
     *advance = 1;
@@ -503,9 +513,12 @@ static bool qr_pixel(const canvas_t *cv, const canvas_item_t *it, int x, int y)
     if (dx < 0 || dy < 0 || dx >= outer || dy >= outer) {
         return false;
     }
+    if (dx < margin || dy < margin) {
+        return false; /* quiet zone → panel background (must stay light) */
+    }
     int px = (dx - margin) / it->scale;
     int py = (dy - margin) / it->scale;
-    if (px < 0 || py < 0 || px >= it->qrSize || py >= it->qrSize) {
+    if (px >= it->qrSize || py >= it->qrSize) {
         return false; /* quiet zone → panel background (must stay light) */
     }
     return qrcodegen_getModule(cv->qr[it->qrSlot], px, py);

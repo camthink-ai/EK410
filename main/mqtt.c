@@ -74,6 +74,9 @@ typedef struct {
 static mdMqtt_t g_MQ = {0};
 static esp_timer_handle_t s_telemetryTimer;
 static esp_timer_handle_t s_startRetryTimer;
+static esp_timer_handle_t s_reconnTimer;
+static esp_timer_handle_t s_linkWatchTimer;
+static int64_t s_nextAttemptUs;
 static char s_lwtMsg[192];
 /* Last broker/TLS failure for testMqtt — avoid generic "timeout" when CONNACK refused. */
 static char s_lastFail[96];
@@ -82,6 +85,7 @@ static volatile bool s_connectRefused;
 static volatile bool s_previewDue;
 /* Telemetry publish runs on its own task — never block esp_timer. */
 static volatile bool s_telemBusy;
+static volatile bool s_stopping;
 
 /* mqtt_stop() re-arms a 3 s start-retry on STA. URL image TLS and OTA stop
  * the client precisely to free internal RAM for a second TLS session, so
@@ -172,6 +176,8 @@ void mqtt_forget_error(void)
     /* Called when a new broker config is saved: the previous attempt's
      * failure is no longer a verdict on anything. */
     s_subRefused = false;
+    s_nextAttemptUs = 0;
+    s_discAttempts = 0;
     mqtt_clear_fail();
 }
 #define MQTT_START_MIN_HEAP 48000
@@ -219,6 +225,19 @@ static bool internal_heap_ready_for(int stack_bytes)
 {
     size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
     return largest >= mqtt_internal_need(stack_bytes);
+}
+
+/* Pause idle httpd to coalesce internal RAM before MQTT bring-up unless
+ * enough contiguous headroom already exists to absorb mqtt_task + structs
+ * and still leave >= 10 KB contiguous afterwards. */
+static bool internal_heap_needs_coalesce(int stack_bytes)
+{
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    size_t want = (size_t)stack_bytes + 10240;
+    if (want < mqtt_internal_need(stack_bytes)) {
+        want = mqtt_internal_need(stack_bytes);
+    }
+    return largest < want;
 }
 
 static void build_broker_uri(char *uri, size_t uri_len, const mqttAttr_t *mqtt)
@@ -390,9 +409,12 @@ bool mqtt_publish_telemetry(void)
         cJSON_AddStringToObject(root, "frame_source",
                                 frame.source[0] ? frame.source : "");
         cJSON_AddNumberToObject(root, "frame_bytes", (double)LAST_FRAME_BYTES);
-        /* SoftAP: never attach preview. STA: only when a new frame is due —
-         * every 30 s × 160 KB was resetting the broker link on this unit. */
-        const bool want_preview = s_previewDue && !wifi_softap_is_up();
+        /* SoftAP: never attach preview. STA: only when a new frame is due and
+         * no 960 KB HTTP bulk transfer (uploadFrame / lastFrame) is active —
+         * a 160 KB telemetry publish colliding with 960 KB HTTP TX over 6
+         * dynamic Wi-Fi TX buffers stalls both TCP streams. Deferring keeps
+         * s_previewDue = true for the next telemetry tick. */
+        const bool want_preview = s_previewDue && !wifi_softap_is_up() && !http_bulk_busy();
         if (want_preview) {
             last_frame_preview_snap_t snap = { 0 };
             (void)last_frame_preview_snapshot(&snap);
@@ -643,6 +665,10 @@ static void handle_command(const char *raw, int len)
         const bool policyGiven = cJSON_IsString(m) || cJSON_IsNumber(sm);
         if (cJSON_IsString(m)) {
             pwr.mode = power_mode_from_str(m->valuestring);
+        } else if (cJSON_IsNumber(sm)) {
+            /* Match HTTP setPowerParam: sleepMin>0 implies cycle, 0 implies always. */
+            pwr.sleepMin = sm->valueint < 0 ? 0 : sm->valueint;
+            pwr.mode = pwr.sleepMin > 0 ? POWER_MODE_CYCLE : POWER_MODE_ALWAYS;
         }
         if (cJSON_IsNumber(sm)) {
             pwr.sleepMin = sm->valueint < 0 ? 0 : sm->valueint;
@@ -682,6 +708,7 @@ static void handle_command(const char *raw, int len)
             cJSON_Delete(root);
             return;
         }
+        wifi_ps_refresh();
         cfg_get_power_attr(&pwr);
         if (!policyGiven) {
             if (pwr.mode == POWER_MODE_CYCLE && sleep_is_armed()) {
@@ -911,9 +938,16 @@ static void mqtt_schedule_zombie_stop(void)
     }
 }
 
+static void mqtt_arm_reconn(uint64_t delay_us);
+static void mqtt_link_ensure(uint64_t delay_us);
+
 static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t id, void *data)
 {
     esp_mqtt_event_handle_t event = data;
+    if (s_stopping || !g_MQ.client ||
+        (event && event->client && (void *)event->client != g_MQ.client)) {
+        return;
+    }
     switch ((esp_mqtt_event_id_t)id) {
     case MQTT_EVENT_CONNECTED: {
         int qos = cfg_mqtt_qos(); /* not a 270-byte mqttAttr_t on this stack */
@@ -935,6 +969,9 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         }
         g_MQ.isConnected = true;
         s_discAttempts = 0;
+        if (s_reconnTimer) {
+            esp_timer_stop(s_reconnTimer);
+        }
         mqtt_clear_fail();
         evtlog_event("MQTT", "connected sub=%s qos=%d", g_MQ.topicDown, qos);
         publish_status("online", 1);
@@ -953,6 +990,21 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         }
         g_MQ.isConnected = false;
         rx_reset();
+        /* Library auto-reconnect is off. Reconnect only while nothing else
+         * needs the link, and back off so a dead broker does not hammer TCP. */
+        {
+            uint64_t delay = 5000000ULL;
+            unsigned n = s_discAttempts;
+            if (n > 6) {
+                n = 6;
+            }
+            delay <<= (n > 0 ? n - 1 : 0);
+            if (delay > 60000000ULL) {
+                delay = 60000000ULL;
+            }
+            s_nextAttemptUs = esp_timer_get_time() + (int64_t)delay;
+            mqtt_link_ensure(delay);
+        }
         break;
     case MQTT_EVENT_DATA:
         ESP_LOGI(TAG, "downlink [%.*s] %d/%d", event->topic_len, event->topic,
@@ -1038,11 +1090,18 @@ static void telemetry_timer_cb(void *arg)
 }
 
 static void mqtt_start_retry_cb(void *arg);
+static void mqtt_reconn_cb(void *arg);
 static void mqtt_arm_start_retry_us(uint64_t delay_us);
+static void mqtt_arm_reconn(uint64_t delay_us);
+static void mqtt_link_watch_cb(void *arg);
+static bool mqtt_business_busy(void);
 static void mqtt_bringup_task(void *arg);
 
 static SemaphoreHandle_t s_bringupSem;
 static volatile bool s_bringupPending;
+static volatile bool s_bringupActive;
+static volatile bool s_reconnPending;
+static volatile bool s_testProbeActive;
 static bool s_mqttInfraOk;
 
 bool mqtt_infra_ok(void)
@@ -1067,6 +1126,16 @@ static void mqtt_open_teardown(TaskHandle_t cmd_h, TaskHandle_t up_h)
         esp_timer_stop(s_startRetryTimer);
         esp_timer_delete(s_startRetryTimer);
         s_startRetryTimer = NULL;
+    }
+    if (s_reconnTimer) {
+        esp_timer_stop(s_reconnTimer);
+        esp_timer_delete(s_reconnTimer);
+        s_reconnTimer = NULL;
+    }
+    if (s_linkWatchTimer) {
+        esp_timer_stop(s_linkWatchTimer);
+        esp_timer_delete(s_linkWatchTimer);
+        s_linkWatchTimer = NULL;
     }
     if (s_telemetryTimer) {
         esp_timer_stop(s_telemetryTimer);
@@ -1093,6 +1162,8 @@ void mqtt_open(void)
     s_mqttInfraOk = false;
     s_telemetryTimer = NULL;
     s_startRetryTimer = NULL;
+    s_reconnTimer = NULL;
+    s_linkWatchTimer = NULL;
     s_bringupSem = NULL;
 
     g_MQ.mutex = xSemaphoreCreateMutex();
@@ -1107,12 +1178,12 @@ void mqtt_open(void)
      * Spawning 6KB mqtt_up later (SoftAP/test) hits NO_MEM and testMqtt hangs. */
     TaskHandle_t cmd_h = NULL;
     TaskHandle_t up_h = NULL;
-    if (xTaskCreate(cmd_task, "mqtt_cmd", 5120, NULL, 5, &cmd_h) != pdPASS) {
+    if (xTaskCreate(cmd_task, "mqtt_cmd", 4608, NULL, 5, &cmd_h) != pdPASS) {
         ESP_LOGE(TAG, "mqtt_open: mqtt_cmd task create failed");
         mqtt_open_teardown(NULL, NULL);
         return;
     }
-    if (xTaskCreate(mqtt_bringup_task, "mqtt_up", 6144, NULL, 5, &up_h) != pdPASS) {
+    if (xTaskCreate(mqtt_bringup_task, "mqtt_up", 4096, NULL, 5, &up_h) != pdPASS) {
         ESP_LOGE(TAG, "mqtt_open: mqtt_up task create failed");
         mqtt_open_teardown(cmd_h, NULL);
         return;
@@ -1131,6 +1202,27 @@ void mqtt_open(void)
     }
     if (esp_timer_create(&retryArgs, &s_startRetryTimer) != ESP_OK) {
         ESP_LOGE(TAG, "mqtt_open: start-retry timer create failed");
+        mqtt_open_teardown(cmd_h, up_h);
+        return;
+    }
+    const esp_timer_create_args_t reconnArgs = {
+        .name = "mqtt_reconn", .callback = mqtt_reconn_cb,
+    };
+    if (esp_timer_create(&reconnArgs, &s_reconnTimer) != ESP_OK) {
+        ESP_LOGE(TAG, "mqtt_open: reconnect timer create failed");
+        mqtt_open_teardown(cmd_h, up_h);
+        return;
+    }
+    const esp_timer_create_args_t watchArgs = {
+        .name = "mqtt_watch", .callback = mqtt_link_watch_cb,
+    };
+    if (esp_timer_create(&watchArgs, &s_linkWatchTimer) != ESP_OK) {
+        ESP_LOGE(TAG, "mqtt_open: link watch timer create failed");
+        mqtt_open_teardown(cmd_h, up_h);
+        return;
+    }
+    if (esp_timer_start_periodic(s_linkWatchTimer, 10000000ULL) != ESP_OK) {
+        ESP_LOGE(TAG, "mqtt_open: link watch start failed");
         mqtt_open_teardown(cmd_h, up_h);
         return;
     }
@@ -1192,7 +1284,7 @@ static bool mqtt_esp_start_locked(void)
     if (!internal_heap_ready_for(task_stack)) {
         ESP_LOGW(TAG, "defer start — largest internal block %u < %u",
                  (unsigned)largest_int,
-                 (unsigned)(task_stack + MQTT_TASK_STACK_SLACK));
+                 (unsigned)mqtt_internal_need(task_stack));
         return false;
     }
 
@@ -1206,12 +1298,12 @@ static bool mqtt_esp_start_locked(void)
         .session.last_will.msg_len = 0,
         .session.last_will.qos = 1,
         .session.last_will.retain = true,
-        .network.reconnect_timeout_ms = 5000,
+        .network.disable_auto_reconnect = true,
         .network.timeout_ms = use_tls ? 20000 : 15000,
         .buffer.size = MQTT_RX_BUF,
         .buffer.out_size = MQTT_TX_BUF,
         .task.stack_size = task_stack,
-        .task.priority = 5,
+        .task.priority = 2, /* below httpd (5) and epd_render (4) */
     };
     if (use_tls) {
         if (!mqtt.tlsVerify) {
@@ -1264,6 +1356,145 @@ static bool mqtt_esp_start_locked(void)
  * stack and Stack-protection-fault reboots the device. SoftAP heap coalesce is
  * also too big for sys_evt. Worker is created once in mqtt_open().
  */
+static void mqtt_bringup_step(void)
+{
+    if (s_reconnPending) {
+        s_reconnPending = false;
+        if (!s_stopping && !wifi_ble_prov_busy() && !mqtt_restart_blocked() &&
+            !s_subRefused && !mqtt_business_busy()) {
+            if (xSemaphoreTake(g_MQ.mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+                if (g_MQ.client && !g_MQ.isConnected) {
+                    ESP_LOGI(TAG, "reconnect while idle");
+                    (void)esp_mqtt_client_reconnect(g_MQ.client);
+                }
+                xSemaphoreGive(g_MQ.mutex);
+            } else {
+                mqtt_arm_reconn(1000000ULL);
+            }
+        } else if (g_MQ.client && !g_MQ.isConnected && !s_subRefused && !s_stopping) {
+            mqtt_arm_reconn(3000000ULL);
+        }
+        if (!s_bringupPending) {
+            return;
+        }
+    }
+    s_bringupPending = false;
+
+    if (s_stopping) {
+        mqtt_arm_start_retry_us(500000ULL);
+        return;
+    }
+    if (wifi_ble_prov_busy() || mqtt_restart_blocked() || s_subRefused) {
+        /* Kick was consumed; BLE exit / OTA release / mqtt_forget_error restores. */
+        return;
+    }
+
+    mqttAttr_t peek;
+    cfg_get_mqtt_attr(&peek);
+    const int need_stack = mqtt_task_stack_for(peek.transport);
+    const bool softap = wifi_softap_is_up();
+    bool paused_httpd = false;
+
+    /* Already running — never tear down LAN/SoftAP httpd for a no-op. */
+    if (g_MQ.client) {
+        return;
+    }
+
+    /*
+     * SoftAP always pauses httpd before MQTT (radio+httpd leave the
+     * largest internal block too small). STA/LAN only pauses when the
+     * largest block is already under the MQTT floor — otherwise the web
+     * stays up. Resume arms httpd retry if start fails, so LAN recovers.
+     * Bench (1.3.12): STA deferred forever at largest_int=6400 with
+     * freeInt≈20KB until this path also paused httpd.
+     */
+    /* Reconnect/start yields to any in-flight HTTP request, panel
+     * refresh, upload, or OTA. Idle heap coalesce still runs later. */
+    if (mqtt_business_busy()) {
+        mqtt_link_ensure(2000000ULL);
+        return;
+    }
+    const bool need_coalesce =
+        !s_testProbeActive && internal_heap_needs_coalesce(need_stack);
+    if (peek.host[0] &&
+        (softap || !internal_heap_ready_for(need_stack) || need_coalesce)) {
+        int pr = wifi_httpd_pause_for_mqtt();
+        if (pr < 0) {
+            ESP_LOGW(TAG, "defer start — httpd pause incomplete");
+            /* Drop sticky pause claim so SoftAP/LAN httpd can self-heal. */
+            wifi_httpd_resume_after_mqtt();
+            mqtt_set_fail("httpd pause incomplete");
+            mqtt_arm_start_retry_us(2000000ULL);
+            return;
+        }
+        if (pr == 0 && wifi_ble_prov_busy()) {
+            return;
+        }
+        paused_httpd = (pr == 1);
+        for (int i = 0; i < 40 && !internal_heap_ready_for(need_stack); i++) {
+            if (wifi_ble_prov_busy()) {
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+    }
+
+    xSemaphoreTake(g_MQ.mutex, portMAX_DELAY);
+    /*
+     * BLE enter / OTA hold can win while we were coalescing heap outside
+     * this lock — re-check before allocating a client.
+     */
+    if (wifi_ble_prov_busy() || mqtt_restart_blocked() || s_subRefused) {
+        xSemaphoreGive(g_MQ.mutex);
+        if (paused_httpd) {
+            wifi_httpd_resume_after_mqtt();
+        }
+        ESP_LOGW(TAG, "skip start — BLE/hold/OTA/sub-refused after heap wait");
+        mqtt_arm_start_retry_us(5000000ULL);
+        return;
+    }
+    if (g_MQ.client) {
+        xSemaphoreGive(g_MQ.mutex);
+        if (paused_httpd) {
+            wifi_httpd_resume_after_mqtt();
+        }
+        return;
+    }
+    size_t free_heap = esp_get_free_heap_size();
+    if (free_heap < MQTT_START_MIN_HEAP ||
+        (peek.host[0] && !internal_heap_ready_for(need_stack))) {
+        ESP_LOGW(TAG, "defer start — free %u largest_int %u need_stack %d softap=%d",
+                 (unsigned)free_heap,
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                 need_stack, softap ? 1 : 0);
+        mqtt_set_fail("deferred_heap");
+        xSemaphoreGive(g_MQ.mutex);
+        if (paused_httpd) {
+            wifi_httpd_resume_after_mqtt();
+        }
+        /* Even pausing httpd could not coalesce enough internal RAM: leave
+         * the web UI reachable instead of thrashing httpd every 2 s. */
+        mqtt_arm_start_retry_us(paused_httpd ? (softap ? 5000000ULL : 10000000ULL)
+                                             : 2000000ULL);
+        return;
+    }
+    if (mqtt_esp_start_locked()) {
+        mqtt_clear_fail();
+        esp_timer_stop(s_telemetryTimer);
+        esp_timer_start_periodic(s_telemetryTimer, TELEMETRY_PERIOD_US);
+    } else if (peek.host[0] == '\0') {
+        /* Not a transient failure: retrying every 5 s would only spin
+         * (and log) until config.set / setMqttParam calls mqtt_start(). */
+        ESP_LOGI(TAG, "no broker host — MQTT idle until configured");
+    } else {
+        mqtt_arm_start_retry_us(5000000ULL);
+    }
+    xSemaphoreGive(g_MQ.mutex);
+    if (paused_httpd) {
+        wifi_httpd_resume_after_mqtt();
+    }
+}
+
 static void mqtt_bringup_task(void *arg)
 {
     (void)arg;
@@ -1272,107 +1503,118 @@ static void mqtt_bringup_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }
-        s_bringupPending = false;
-
-        if (wifi_ble_prov_busy() || mqtt_restart_blocked() || s_subRefused) {
-            /* Kick was consumed; BLE exit / OTA release / mqtt_forget_error restores. */
-            continue;
-        }
-
-        mqttAttr_t peek;
-        cfg_get_mqtt_attr(&peek);
-        const int need_stack = mqtt_task_stack_for(peek.transport);
-        const bool softap = wifi_softap_is_up();
-        bool paused_httpd = false;
-
-        /* Already running — never tear down LAN/SoftAP httpd for a no-op. */
-        if (g_MQ.client) {
-            continue;
-        }
-
-        /*
-         * SoftAP always pauses httpd before MQTT (radio+httpd leave the
-         * largest internal block too small). STA/LAN only pauses when the
-         * largest block is already under the MQTT floor — otherwise the web
-         * stays up. Resume arms httpd retry if start fails, so LAN recovers.
-         * Bench (1.3.12): STA deferred forever at largest_int=6400 with
-         * freeInt≈20KB until this path also paused httpd.
-         */
-        if (peek.host[0] &&
-            (softap || !internal_heap_ready_for(need_stack))) {
-            int pr = wifi_httpd_pause_for_mqtt();
-            if (pr < 0) {
-                ESP_LOGW(TAG, "defer start — httpd pause incomplete");
-                /* Drop sticky pause claim so SoftAP/LAN httpd can self-heal. */
-                wifi_httpd_resume_after_mqtt();
-                mqtt_set_fail("httpd pause incomplete");
-                mqtt_arm_start_retry_us(2000000ULL);
-                continue;
-            }
-            if (pr == 0 && wifi_ble_prov_busy()) {
-                continue;
-            }
-            paused_httpd = (pr == 1);
-            for (int i = 0; i < 40 && !internal_heap_ready_for(need_stack); i++) {
-                if (wifi_ble_prov_busy()) {
-                    break;
-                }
-                vTaskDelay(pdMS_TO_TICKS(50));
-            }
-        }
-
-        xSemaphoreTake(g_MQ.mutex, portMAX_DELAY);
-        /*
-         * BLE enter / OTA hold can win while we were coalescing heap outside
-         * this lock — re-check before allocating a client.
-         */
-        if (wifi_ble_prov_busy() || mqtt_restart_blocked() || s_subRefused) {
-            xSemaphoreGive(g_MQ.mutex);
-            if (paused_httpd) {
-                wifi_httpd_resume_after_mqtt();
-            }
-            ESP_LOGW(TAG, "skip start — BLE/hold/OTA/sub-refused after heap wait");
-            mqtt_arm_start_retry_us(5000000ULL);
-            continue;
-        }
-        if (g_MQ.client) {
-            xSemaphoreGive(g_MQ.mutex);
-            if (paused_httpd) {
-                wifi_httpd_resume_after_mqtt();
-            }
-            continue;
-        }
-        size_t free_heap = esp_get_free_heap_size();
-        if (free_heap < MQTT_START_MIN_HEAP ||
-            (peek.host[0] && !internal_heap_ready_for(need_stack))) {
-            ESP_LOGW(TAG, "defer start — free %u largest_int %u need_stack %d softap=%d",
-                     (unsigned)free_heap,
-                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-                     need_stack, softap ? 1 : 0);
-            mqtt_set_fail("deferred_heap");
-            xSemaphoreGive(g_MQ.mutex);
-            if (paused_httpd) {
-                wifi_httpd_resume_after_mqtt();
-            }
-            mqtt_arm_start_retry_us(2000000ULL);
-            continue;
-        }
-        if (mqtt_esp_start_locked()) {
-            mqtt_clear_fail();
-            esp_timer_stop(s_telemetryTimer);
-            esp_timer_start_periodic(s_telemetryTimer, TELEMETRY_PERIOD_US);
-        } else if (peek.host[0] == '\0') {
-            /* Not a transient failure: retrying every 5 s would only spin
-             * (and log) until config.set / setMqttParam calls mqtt_start(). */
-            ESP_LOGI(TAG, "no broker host — MQTT idle until configured");
-        } else {
-            mqtt_arm_start_retry_us(5000000ULL);
-        }
-        xSemaphoreGive(g_MQ.mutex);
-        if (paused_httpd) {
-            wifi_httpd_resume_after_mqtt();
-        }
+        s_bringupActive = true;
+        mqtt_bringup_step();
+        s_bringupActive = false;
     }
+}
+
+static bool mqtt_business_busy(void)
+{
+    return (!s_testProbeActive && http_session_busy()) ||
+           http_bulk_busy() || app_epd_display_busy() || ota_busy();
+}
+
+static void mqtt_reconn_cb(void *arg)
+{
+    (void)arg;
+    if (s_stopping || !g_MQ.client || g_MQ.isConnected || s_subRefused) {
+        return;
+    }
+    if (mqtt_business_busy() || wifi_ble_prov_busy() || mqtt_restart_blocked()) {
+        uint64_t defer = (http_bulk_busy() || app_epd_display_busy() || ota_busy() ||
+                          wifi_ble_prov_busy() || mqtt_restart_blocked())
+                             ? 3000000ULL
+                             : 1000000ULL;
+        mqtt_arm_reconn(defer);
+        return;
+    }
+    s_reconnPending = true;
+    if (s_bringupSem) {
+        xSemaphoreGive(s_bringupSem);
+    }
+}
+
+static void mqtt_arm_reconn(uint64_t delay_us)
+{
+    if (!s_reconnTimer || !g_MQ.client || g_MQ.isConnected || s_subRefused) {
+        return;
+    }
+    if (delay_us < 1000000ULL) {
+        delay_us = 1000000ULL;
+    }
+    esp_timer_stop(s_reconnTimer);
+    if (esp_timer_start_once(s_reconnTimer, delay_us) != ESP_OK) {
+        ESP_LOGW(TAG, "reconnect timer arm failed");
+    }
+}
+
+/* One scheduler for "we still want the broker". Always leaves a timer unless
+ * the session is up, subscribe was refused, or no host is configured. */
+static void mqtt_link_ensure(uint64_t delay_us)
+{
+    if (!s_mqttInfraOk || s_subRefused || cfg_mqtt_host_empty()) {
+        return;
+    }
+    if (g_MQ.client && g_MQ.isConnected) {
+        return;
+    }
+    if (delay_us < 200000ULL) {
+        delay_us = 200000ULL;
+    }
+    if (g_MQ.client) {
+        mqtt_arm_reconn(delay_us);
+    } else {
+        mqtt_arm_start_retry_us(delay_us);
+    }
+}
+
+static void mqtt_link_watch_cb(void *arg)
+{
+    (void)arg;
+    if (!s_mqttInfraOk || s_subRefused || cfg_mqtt_host_empty() || s_bringupActive) {
+        return;
+    }
+    if (g_MQ.client && g_MQ.isConnected) {
+        return;
+    }
+    const bool start_armed = s_startRetryTimer && esp_timer_is_active(s_startRetryTimer);
+    const bool reconn_armed = s_reconnTimer && esp_timer_is_active(s_reconnTimer);
+    if (start_armed || reconn_armed) {
+        return;
+    }
+    int64_t now = esp_timer_get_time();
+    uint64_t delay = 1000000ULL;
+    if (s_nextAttemptUs > now) {
+        delay = (uint64_t)(s_nextAttemptUs - now);
+    }
+    ESP_LOGW(TAG, "link watch: no retry armed — schedule in %u ms",
+             (unsigned)(delay / 1000ULL));
+    mqtt_link_ensure(delay);
+}
+
+void mqtt_link_kick(void)
+{
+    if (!s_mqttInfraOk || s_subRefused || cfg_mqtt_host_empty() || s_bringupActive) {
+        return;
+    }
+    if (g_MQ.client && g_MQ.isConnected) {
+        return;
+    }
+    if ((s_startRetryTimer && esp_timer_is_active(s_startRetryTimer)) ||
+        (s_reconnTimer && esp_timer_is_active(s_reconnTimer))) {
+        return;
+    }
+    int64_t now = esp_timer_get_time();
+    uint64_t delay = 1000000ULL;
+    if (mqtt_business_busy() || wifi_ble_prov_busy() || mqtt_restart_blocked() ||
+        !wifi_sta_is_connected()) {
+        delay = 2000000ULL;
+    } else if (s_nextAttemptUs > now) {
+        delay = (uint64_t)(s_nextAttemptUs - now);
+    }
+    ESP_LOGI(TAG, "link kick — retry in %u ms", (unsigned)(delay / 1000ULL));
+    mqtt_link_ensure(delay);
 }
 
 static void mqtt_start_retry_cb(void *arg)
@@ -1387,9 +1629,6 @@ static void mqtt_arm_start_retry_us(uint64_t delay_us)
         return;
     }
     if (!s_startRetryTimer || !s_mqttInfraOk) {
-        return;
-    }
-    if (wifi_ble_prov_busy() || mqtt_restart_blocked()) {
         return;
     }
     if (g_MQ.client) {
@@ -1436,12 +1675,20 @@ void mqtt_restore_after_temp_stop(void)
 
 void mqtt_start(void)
 {
+    /* Do not create a client while HTTP, the panel, or OTA is using the link.
+     * The retry stays armed so the session comes back when that work ends. */
+    if (mqtt_business_busy()) {
+        uint64_t defer = (http_bulk_busy() || app_epd_display_busy() || ota_busy())
+                             ? 2000000ULL
+                             : 300000ULL;
+        mqtt_link_ensure(defer);
+        return;
+    }
     /* SoftAP XOR BLE: never recreate the client while NimBLE owns the radio. */
-    if (wifi_ble_prov_busy()) {
-        ESP_LOGW(TAG, "skip start — BLE CT-Prov is up/entering");
-        if (s_startRetryTimer) {
-            esp_timer_stop(s_startRetryTimer);
-        }
+    if (wifi_ble_prov_busy() || !wifi_sta_is_connected()) {
+        ESP_LOGW(TAG, "link wait — %s",
+                 wifi_ble_prov_busy() ? "BLE" : "no STA");
+        mqtt_link_ensure(5000000ULL);
         return;
     }
     if (s_subRefused) {
@@ -1449,10 +1696,18 @@ void mqtt_start(void)
         if (s_startRetryTimer) {
             esp_timer_stop(s_startRetryTimer);
         }
+        if (s_reconnTimer) {
+            esp_timer_stop(s_reconnTimer);
+        }
+        return;
+    }
+    if (s_stopping) {
+        mqtt_arm_start_retry_us(500000ULL);
         return;
     }
     if (mqtt_restart_blocked()) {
         /* URL TLS / OTA owns the heap until it releases and restores MQTT. */
+        mqtt_link_ensure(5000000ULL);
         return;
     }
     if (!s_mqttInfraOk || !s_bringupSem) {
@@ -1460,6 +1715,12 @@ void mqtt_start(void)
         return;
     }
     if (g_MQ.client) {
+        if (!g_MQ.isConnected) {
+            mqtt_link_ensure(1000000ULL);
+        }
+        return;
+    }
+    if (s_bringupActive) {
         return;
     }
     if (s_bringupPending) {
@@ -1482,24 +1743,44 @@ int mqtt_stop(void)
         ESP_LOGW(TAG, "mqtt_stop: mutex busy — client may still be running");
         return -1;
     }
+    if (s_stopping) {
+        xSemaphoreGive(g_MQ.mutex);
+        return -1;
+    }
+    s_stopping = true;
+    s_reconnPending = false;
     /* Cancel deferred starts under the lock so bringup cannot recreate mid-stop. */
     if (s_startRetryTimer) {
         esp_timer_stop(s_startRetryTimer);
+    }
+    if (s_reconnTimer) {
+        esp_timer_stop(s_reconnTimer);
     }
     if (s_telemetryTimer) {
         esp_timer_stop(s_telemetryTimer);
     }
     g_MQ.isConnected = false; /* prevent further telemetry while tearing down */
-    /* Do not publish offline here — QoS1 + preview telemetry can block for seconds. */
-    if (g_MQ.client) {
-        esp_mqtt_client_stop(g_MQ.client);
-        esp_mqtt_client_destroy(g_MQ.client);
-        g_MQ.client = NULL;
-        g_MQ.started = false;
+    /* Detach client under g_MQ.mutex, then stop/destroy OUTSIDE the mutex so
+     * mqtt_task event callbacks (CONNECTED/DISCONNECTED/DATA) cannot AB-BA
+     * deadlock while waiting on g_MQ.mutex during esp_mqtt_client_stop(). */
+    void *client = g_MQ.client;
+    g_MQ.client = NULL;
+    g_MQ.started = false;
+    xSemaphoreGive(g_MQ.mutex);
+
+    if (client) {
+        esp_mqtt_client_stop(client);
+        esp_mqtt_client_destroy(client);
         ESP_LOGI(TAG, "mqtt stopped");
     }
-    rx_reset_unlocked();
-    xSemaphoreGive(g_MQ.mutex);
+
+    if (xSemaphoreTake(g_MQ.mutex, pdMS_TO_TICKS(1500)) == pdTRUE) {
+        rx_reset_unlocked();
+        s_stopping = false;
+        xSemaphoreGive(g_MQ.mutex);
+    } else {
+        s_stopping = false;
+    }
     /*
      * Temporary stops (URL TLS / OTA) cancel the retry timer above. Re-arm a
      * delayed bring-up on STA — SoftAP callers that need a quiet bind window
@@ -1586,7 +1867,7 @@ void mqtt_status_detail(char *buf, size_t len)
         snprintf(buf, len, "infra_fail");
         return;
     }
-    if (g_MQ.client) {
+    if (g_MQ.client || s_bringupPending || s_bringupActive) {
         snprintf(buf, len, "connecting");
         return;
     }
@@ -1598,6 +1879,10 @@ void mqtt_status_detail(char *buf, size_t len)
     size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
     if (largest < mqtt_internal_need(mqtt_task_stack_for(mqtt.transport))) {
         snprintf(buf, len, "deferred_heap");
+        return;
+    }
+    if (s_startRetryTimer && esp_timer_is_active(s_startRetryTimer) && !s_lastFail[0]) {
+        snprintf(buf, len, "connecting");
         return;
     }
     /* Heap OK but client not up — retry armed / in flight (do not sticky-fail). */
@@ -1641,9 +1926,17 @@ int mqtt_test_ping(int timeout_ms, char *errBuf, int errLen)
 
     /* Transport is explicit (mqtt | mqtts) — never infer from port. */
     const bool softap = wifi_softap_is_up();
+    s_testProbeActive = true;
     mqtt_clear_fail();
     wifi_softap_mqtt_user_start(); /* SoftAP web-first defer must yield to test */
-    mqtt_start();
+    if (g_MQ.client && !g_MQ.isConnected) {
+        s_reconnPending = true;
+        if (s_bringupSem) {
+            xSemaphoreGive(s_bringupSem);
+        }
+    } else {
+        mqtt_start();
+    }
     int waited = 0;
     while (!g_MQ.isConnected && waited < timeout_ms) {
         if (s_connectRefused && s_lastFail[0]) {
@@ -1685,5 +1978,6 @@ int mqtt_test_ping(int timeout_ms, char *errBuf, int errLen)
         }
         (void)softap;
     }
+    s_testProbeActive = false;
     return rc;
 }

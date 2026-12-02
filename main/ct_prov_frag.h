@@ -67,6 +67,15 @@ int ct_frag_slice(int mtu, uint8_t kind, uint8_t message_id,
                   const char *json, size_t json_len,
                   uint8_t **out_frames, size_t *out_lens, int max_frames);
 
+/** Return number of ATT frames needed for json_len at mtu, or -1 on error. */
+int ct_frag_frame_count(int mtu, size_t json_len);
+
+/** Build a single ATT frame (0 <= index < count <= 255) into caller buffer. */
+int ct_frag_build_frame(int mtu, uint8_t kind, uint8_t message_id,
+                        const char *json, size_t json_len,
+                        int index, int count,
+                        uint8_t *out_buf, size_t out_cap);
+
 #ifdef __cplusplus
 }
 #endif
