@@ -8,7 +8,7 @@
 
 [![Platform](https://img.shields.io/badge/platform-ESP32--C61-blue)]()
 [![ESP-IDF](https://img.shields.io/badge/ESP--IDF-5.5-orange)]()
-[![Version](https://img.shields.io/badge/version-1.3.13-blue)](VERSION)
+[![Version](https://img.shields.io/badge/version-1.3.14-blue)](VERSION)
 [![License](https://img.shields.io/badge/license-Dual--License-red)](LICENSE)
 
 **CamThink** 7.09″ Spectra 6 电子墨水屏固件。
@@ -20,7 +20,7 @@
 | **产品** | EK410 · CamThink 电子墨水屏 |
 | **主控** | ESP32-C61HR2 · 16MB Flash · 2MB PSRAM |
 | **面板** | Spectra 6 · 逻辑 1600×1200（网页亦可 1200×1600）· 六色 |
-| **固件** | [`VERSION`](VERSION) → **1.3.13** |
+| **固件** | [`VERSION`](VERSION) → **1.3.14** |
 | **平台** | [NeoMind](https://wiki.camthink.ai) · 设备类型 `ek410_Eink` |
 | **源码** | [github.com/camthink-ai/EK410](https://github.com/camthink-ai/EK410) |
 
@@ -150,12 +150,12 @@ EK410/
 | [`VERSION`](VERSION) | 权威版本号 |
 | [`main/version.h`](main/version.h) | 固件内嵌 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 发布说明 |
-| Git tag | `v1.3.13` |
+| Git tag | `v1.3.14` |
 
 ```bash
 python3 tools/bump_version.py --check
-python3 tools/bump_version.py 1.3.13
-git tag -a v1.3.13 -m "EK410 v1.3.13"
+python3 tools/bump_version.py 1.3.14
+git tag -a v1.3.14 -m "EK410 v1.3.14"
 ```
 
 ---

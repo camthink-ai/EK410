@@ -11,6 +11,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versioning follo
 ## [Unreleased]
 
 
+## [1.3.14] — 2026-12-04
+
+### Fixed
+
+- **Eliminate duplicate panel refresh on deep-sleep wake & pre-panel URL failures.**
+  - On `ESP_RST_DEEPSLEEP` wake with a valid persisted `last_frame`, `app_main()` calls `app_epd_boot_keep_bistable()` instead of re-painting the previous frame synchronously before Wi-Fi (~46 s and half the wake power saved; cold power-on/reset and missing-frame fallback unchanged).
+  - Track `s_urlTouchedPanel` in `epd_url_frame()` so failed `display_url` / `wakeUrl` fetches before any panel SPI transfer keep the intact bistable image without triggering a redundant `panel_replay_last_frame()` refresh.
+
+### Changed
+
+- **Standardized flat release bundle & expanded invariants.** `tools/build_release.sh` now outputs `dist/ek410-v<VERSION>.zip` containing flat `bootloader.bin`, `partition-table.bin`, `ota_data_initial.bin`, and `ek410.bin` alongside `dist/ek410.bin`; `tools/tests/test_firmware_invariants.py` expanded to 58 checks.
+
+### 中文
+
+- **消除深睡唤醒及 URL 下载失败后的冗余二次刷屏。**
+  - 深睡唤醒（`ESP_RST_DEEPSLEEP`）且 Flash 存在有效 `last_frame` 时，`app_main()` 调用 `app_epd_boot_keep_bistable()` 保留墨水屏双稳态现有画面并恢复内容状态，跳过连 Wi-Fi 前约 46 秒的开机旧图重刷，直接联网拉取 `wakeUrl` 新图（冷上电/异常复位/无缓存时行为不变）。
+  - 在 `epd_url_frame()` 中记录 `s_urlTouchedPanel`：若 `display_url` / `wakeUrl` 在写入屏幕前即因网络或解码失败退出且屏上有有效画面，则直接保留原图，不再冗余触发一次 ~46 秒的 `panel_replay_last_frame()` 重刷。
+- **发布包格式标准化与测试扩展。** `tools/build_release.sh` 默认打出根目录扁平含 4 个镜像的 `dist/ek410-v<VERSION>.zip`；源码不变量检查扩展至 58 项。
+
+
 ## [1.3.13] — 2026-12-02
 
 ### Fixed

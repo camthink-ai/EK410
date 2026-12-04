@@ -46,6 +46,12 @@ int app_epd_splash_async(void);
 int app_epd_last_frame_async(void);
 
 /**
+ * Keep bistable glass content on deep-sleep wake when lastfrm is valid
+ * (marks user content without burning a full ~46 s panel repaint).
+ */
+bool app_epd_boot_keep_bistable(void);
+
+/**
  * Sync boot paint BEFORE Wi-Fi init (DMA RAM still free).
  * lastfrm if present, else CamThink splash.
  */

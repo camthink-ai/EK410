@@ -132,6 +132,9 @@ void app_main(void)
 
     if (app_epd_init() != 0) {
         ESP_LOGE(TAG, "panel init failed; continuing headless");
+    } else if (esp_reset_reason() == ESP_RST_DEEPSLEEP &&
+               app_epd_boot_keep_bistable()) {
+        ESP_LOGI(TAG, "deep-sleep wake — kept bistable panel image (skip boot repaint)");
     } else {
         /* Must paint before Wi-Fi: SPI DMA fails once NimBLE+Wi-Fi hold RAM
          * (dirty / incomplete lastfrm restore). */

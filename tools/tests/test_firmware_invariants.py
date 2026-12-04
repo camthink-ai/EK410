@@ -221,6 +221,13 @@ def main():
     ca_load = fn_body(read("main/config.c"), r"static\s+void\s+mqtt_ca_load_from_nvs\s*\(")
     check("mqtt_ca_load_from_nvs allocates CA buffer on heap rather than stack",
           "tmp[MQTT_CA_PEM_MAX]" not in ca_load and ("calloc(" in ca_load or "malloc(" in ca_load))
+    app_main_src = fn_body(read("main/main.c"), r"void\s+app_main\s*\(")
+    check("app_main skips boot repaint on ESP_RST_DEEPSLEEP when bistable frame is valid",
+          "ESP_RST_DEEPSLEEP" in app_main_src and "app_epd_boot_keep_bistable()" in app_main_src)
+    render_src = fn_body(epd_c, r"static\s+void\s+render_task\s*\(")
+    url_frame_src = fn_body(epd_c, r"int\s+epd_url_frame\s*\(")
+    check("epd_url_frame failure skips last_frame replay when panel was untouched",
+          "s_urlTouchedPanel = true" in url_frame_src and "!s_urlTouchedPanel" in render_src)
 
     if failed:
         print("FAIL " + ", ".join(failed))

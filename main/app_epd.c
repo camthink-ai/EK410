@@ -115,6 +115,20 @@ static int panel_replay_last_frame(void)
     return epd_upload_finish();
 }
 
+bool app_epd_boot_keep_bistable(void)
+{
+    last_frame_meta_t m;
+    if (last_frame_get_meta(&m) != 0 || !m.present) {
+        return false;
+    }
+    if (strcmp(m.source, "fill") != 0) {
+        app_epd_note_user_content();
+    }
+    ESP_LOGI(TAG, "boot keep bistable glass (seq=%u src=%s)",
+             (unsigned)m.seq, m.source[0] ? m.source : "-");
+    return true;
+}
+
 int app_epd_boot_paint_sync(void)
 {
     ESP_LOGI(TAG, "boot paint sync (before Wi-Fi)");
@@ -157,6 +171,7 @@ int app_epd_boot_paint_sync(void)
 #define RENDER_TASK_STACK 16384
 
 static char s_url_err[48];
+static bool s_urlTouchedPanel;
 
 const char *epd_url_last_error(void)
 {
@@ -425,7 +440,11 @@ static void render_task(void *arg)
                 }
                 /* E-ink keeps the last paint forever — prefer replaying the
                  * saved frame over a sticky "http init fail" wall of text. */
-                if (panel_replay_last_frame() != 0) {
+                if (!s_urlTouchedPanel && app_epd_has_user_content()) {
+                    /* Network/decode failed before touching EPD glass: bistable image is
+                     * still intact — skip a ~46 s redundant replay of last_frame. */
+                    ESP_LOGW(TAG, "url fail (%s) before panel write — keeping current frame", why);
+                } else if (panel_replay_last_frame() != 0) {
                     char why_line[48];
                     snprintf(why_line, sizeof(why_line), "Reason: %s", why);
                     const char *err[] = {
@@ -1914,6 +1933,7 @@ static void url_heap_log(const char *stage)
 int epd_url_frame(const char *url)
 {
     s_url_err[0] = '\0';
+    s_urlTouchedPanel = false;
     if (!s_acceptJobs) {
         url_fail("sleep pending");
         return -1;
@@ -2200,6 +2220,7 @@ int epd_url_frame(const char *url)
         body_seg_t one = { body, total }; /* a raw frame that came in one block */
         epd_lock();
         last_frame_capture_begin("url");
+        s_urlTouchedPanel = true;
         ret = stream_raw_native(body ? &one : seg, total);
         /* The panel and the capture buffer hold the frame now. Release the
          * body before the commit: the commit rebuilds the telemetry preview
@@ -2288,10 +2309,13 @@ int epd_url_frame(const char *url)
                 ESP_LOGI(TAG, "decode OK — native frame");
                 if (!s_acceptJobs) {
                     url_fail("sleep pending");
-                } else if (stream_native_frame(fb, "url")) {
-                    shown = true;
                 } else {
-                    url_fail("display incomplete");
+                    s_urlTouchedPanel = true;
+                    if (stream_native_frame(fb, "url")) {
+                        shown = true;
+                    } else {
+                        url_fail("display incomplete");
+                    }
                 }
             }
             epd_unlock();
@@ -2321,6 +2345,7 @@ int epd_url_frame(const char *url)
                     }
                     epd_lock();
                     last_frame_capture_begin("url");
+                    s_urlTouchedPanel = true;
                     if (stream_render_unlocked(codes_cover_pixel, &cctx)) {
                         ret = 0;
                         url_heap_log("done");
