@@ -32,7 +32,7 @@
 #include "comm.h"
 #include "pindefine.h"
 #include "status.h"
-#include "font8x16.h"
+#include "font_latin.h"
 #include "frame_data.h"
 #include "board_ioext.h"
 #include "splash.h"
@@ -582,6 +582,14 @@ static void render_task(void *arg)
         render_msg_free(msg);
         msg = NULL;
         s_displayBusy = false;
+        if (wifi_sta_is_connected() && !wifi_ble_prov_busy() &&
+            !cfg_mqtt_host_empty() && !mqtt_is_connected()) {
+            if (mqtt_is_started()) {
+                mqtt_link_kick();
+            } else {
+                mqtt_restore_after_temp_stop();
+            }
+        }
     }
 }
 
@@ -1727,82 +1735,13 @@ void epd_fill_refresh(unsigned char color_code)
     epd_unlock();
 }
 
-/* ---- text rendering (virtual framebuffer, evaluated per pixel) ---- */
-
-typedef struct {
-    const char *title;             /* big line near the top (optional)  */
-    int title_scale, title_top;
-    const char *const *lines;      /* body lines                        */
-    int line_count;
-    unsigned char fg, bg;
-    int scale;
-    int line_h;                    /* FONT_H * scale + gap              */
-    int total_h;
-    int top;                       /* first body pixel row (logical y)  */
-} text_layout_t;
-
-static unsigned char glyph_bit(char c, int row, int col)
-{
-    if (c < FONT_FIRST || c > FONT_LAST) {
-        c = '?';
-    }
-    const unsigned char *g = font8x16[c - FONT_FIRST];
-    return (g[row] >> (FONT_W - 1 - col)) & 1;
-}
-
-static unsigned char centered_glyph_pixel(const char *line, int scale,
-                                          unsigned char fg, unsigned char bg,
-                                          int x, int y)
-{
-    int line_px = (int)strlen(line) * FONT_W * scale;
-    int x0 = (EPD_PANEL_W - line_px) / 2;
-    if (x < x0 || x >= x0 + line_px) {
-        return bg;
-    }
-    int lx = x - x0;
-    int ci = lx / (FONT_W * scale);
-    int gx = (lx % (FONT_W * scale)) / scale;
-    int gy = y / scale;
-    if (ci >= (int)strlen(line)) {
-        return bg;
-    }
-    return glyph_bit(line[ci], gy, gx) ? fg : bg;
-}
-
-static unsigned char text_pixel(const text_layout_t *tl, int x, int y)
-{
-    if (tl->title && y >= tl->title_top &&
-        y < tl->title_top + FONT_H * tl->title_scale) {
-        return centered_glyph_pixel(tl->title, tl->title_scale, tl->fg, tl->bg,
-                                    x, y - tl->title_top);
-    }
-    if (y < tl->top || y >= tl->top + tl->total_h) {
-        return tl->bg;
-    }
-    int ty = y - tl->top;
-    int li = ty / tl->line_h;
-    int gy = ty % tl->line_h;
-    if (li >= tl->line_count || gy >= FONT_H * tl->scale || !tl->lines[li]) {
-        return tl->bg;
-    }
-    return centered_glyph_pixel(tl->lines[li], tl->scale, tl->fg, tl->bg, x, gy);
-}
-
-static unsigned char layout_pixel_fn(int x, int y, void *ctx)
-{
-    return text_pixel((const text_layout_t *)ctx, x, y);
-}
-
-static void render_layout_locked(const text_layout_t *tl)
-{
-    stream_render_unlocked(layout_pixel_fn, (void *)tl);
-}
+/* ---- text rendering (routed through canvas for Inter + GB2312) ---- */
 
 void epd_text_screen(const char *const *lines, int line_count,
                      unsigned char fg_code, unsigned char bg_code, int scale)
 {
-    /* Route through canvas so UTF-8 CJK (GB2312) works — the old ASCII-only
-     * glyph path showed '?' / garbage for remote Chinese render_text. */
+    /* Route through canvas so Inter proportional Latin + UTF-8 CJK (GB2312)
+     * render consistently across all text APIs. */
     canvas_t *cv = calloc(1, sizeof(*cv));
     if (!cv) {
         ESP_LOGE(TAG, "text screen OOM");
@@ -1847,20 +1786,20 @@ void epd_text_paragraph(const char *text, unsigned char fg_code,
 
 void epd_boot_screen(const char *title, const char *const *lines, int line_count)
 {
-    text_layout_t tl = {
-        .title = title, .title_scale = 4, .title_top = 120,
-        .lines = lines, .line_count = line_count,
-        .fg = BLACK, .bg = WHITE, .scale = 2,
-    };
-    tl.line_h = FONT_H * 2 + 4;
-    tl.total_h = tl.line_h * line_count;
-    tl.top = 320;
-    if (tl.top + tl.total_h > EPD_PANEL_H - 40) {
-        tl.top = EPD_PANEL_H - 40 - tl.total_h;
+    canvas_t *cv = calloc(1, sizeof(*cv));
+    if (!cv) {
+        ESP_LOGE(TAG, "boot screen OOM");
+        s_lastDisplayOk = false;
+        return;
     }
-    epd_lock();
-    render_layout_locked(&tl);
-    epd_unlock();
+    if (canvas_fill_boot_screen(cv, title, lines, line_count) != 0) {
+        ESP_LOGE(TAG, "boot screen fill failed");
+        s_lastDisplayOk = false;
+        free(cv);
+        return;
+    }
+    canvas_render(cv);
+    free(cv);
 }
 
 /* ---- HTTP frame streaming ---- */

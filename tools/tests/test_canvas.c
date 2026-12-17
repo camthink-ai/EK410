@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "canvas.h"
+#include "font_latin.h"
 #include "app_epd.h"
 #include "epd709.h"
 
@@ -127,12 +128,148 @@ static void test_utf8_invalid_and_wrap(void)
     expect(strcmp(out, overlong) == 0, "utf8_strlcpy handles overlong bytes safely");
 }
 
+static int count_ink_in_box(int x0, int y0, int w, int h, unsigned char bg)
+{
+    int ink = 0;
+    for (int y = y0; y < y0 + h; y++) {
+        for (int x = x0; x < x0 + w; x++) {
+            if (s_pixel_fn(x, y, s_pixel_ctx) != bg) {
+                ink++;
+            }
+        }
+    }
+    return ink;
+}
+
+static void test_proportional_latin_and_layouts(void)
+{
+    /* 1. Proportional advance: 'i' narrower than 'W' across native & SDF scales */
+    expect(font_latin_advance_px('i', 1) < font_latin_advance_px('W', 1),
+           "proportional scale 1: adv('i') < adv('W')");
+    expect(font_latin_advance_px('i', 4) < font_latin_advance_px('W', 4),
+           "proportional scale 4: adv('i') < adv('W')");
+    expect(font_latin_advance_px('i', 6) < font_latin_advance_px('W', 6),
+           "proportional scale 6: adv('i') < adv('W')");
+
+    /* 2. Native tiers (1..4) and SDF tiers (5, 6, 9, 13) all render non-empty glyphs */
+    const int scales[] = { 1, 2, 3, 4, 5, 6, 9, 13 };
+    for (size_t si = 0; si < sizeof(scales) / sizeof(scales[0]); si++) {
+        int sc = scales[si];
+        static canvas_t cv;
+        const char *lines[] = { "Ag" };
+        expect(canvas_fill_text_screen(&cv, lines, 1, BLACK, WHITE, sc) == 0,
+               "canvas_fill_text_screen for Ag");
+        canvas_render(&cv);
+        int ink = count_ink_in_box(cv.items[0].x, cv.items[0].y,
+                                   cv.items[0].w, cv.items[0].h, WHITE);
+        expect(ink > 0, "rendered non-empty ink for Inter scale");
+    }
+
+    /* 3. Extended Latin-1 & European glyphs render real strokes, not 16x16 hollow boxes */
+    {
+        static canvas_t cv;
+        const char *lines[] = {
+            "Sala \xC2\xB7 \xC2\xA1Hola! 22.5\xC2\xB0" "C \xE2\x82\xAC" "19.90 \xE2\x80\x94 \xE2\x86\x90 \xE2\x86\x92"
+        };
+        expect(canvas_fill_text_screen(&cv, lines, 1, BLACK, WHITE, 3) == 0,
+               "extended Latin-1 text screen");
+        expect(cv.count == 1 && cv.items[0].w > 0, "extended Latin-1 item bounds valid");
+        canvas_render(&cv);
+        int ink = count_ink_in_box(cv.items[0].x, cv.items[0].y,
+                                   cv.items[0].w, cv.items[0].h, WHITE);
+        expect(ink > 100, "extended Latin-1 rendered ink");
+
+        /* Specifically check '¡' (0x00A1) does NOT draw a 16x16 hollow box border */
+        expect(!font_latin_pixel(0x00A1, 1, 0, 0), "U+00A1 top-left is empty (not hollow box)");
+        expect(font_latin_has(0x20AC) && font_latin_has(0x00B0) && font_latin_has(0x00F1),
+               "font_latin_has Euro, degree, n-tilde");
+    }
+
+    /* 4. Mixed CJK + Latin wrap & render */
+    {
+        char lines[12][CANVAS_TEXT_MAX];
+        int out_scale = 0;
+        bool trunc = false;
+        const char *mixed =
+            "\xE4\xBC\x9A\xE8\xAE\xAE\xE5\xAE\xA4 Room 302 \xC2\xB7 24.5\xC2\xB0" "C "
+            "\xE5\xBC\x80\xE5\x90\xAF\xE7\xA9\xBA\xE8\xB0\x83 Running smoothly";
+        int n = canvas_wrap_text_fit(mixed, 4, lines, 12, &out_scale, &trunc);
+        expect(n >= 1 && out_scale >= 1 && out_scale <= 4, "mixed CJK+Latin wraps");
+
+        static canvas_t cv;
+        const char *ptrs[12] = { 0 };
+        for (int i = 0; i < n; i++) {
+            ptrs[i] = lines[i];
+        }
+        expect(canvas_fill_text_screen(&cv, ptrs, n, BLACK, WHITE, out_scale) == 0,
+               "mixed CJK+Latin fill_text_screen");
+        canvas_render(&cv);
+        expect(count_ink_in_box(cv.items[0].x, cv.items[0].y,
+                                cv.items[0].w, cv.items[0].h, WHITE) > 0,
+               "mixed CJK+Latin renders pixels");
+    }
+
+    /* 5. SoftAP setup screen bounds: inside [0, 1600) x [0, 1200) and no QR overlap */
+    {
+        static canvas_t cv;
+        expect(canvas_fill_setup_screen(&cv, "EK410_603839") == 0,
+               "canvas_fill_setup_screen succeeds");
+        int qr_x = -1, qr_y = -1, qr_w = 0, qr_h = 0;
+        for (int i = 0; i < cv.count; i++) {
+            if (cv.items[i].type == CI_QR) {
+                qr_x = cv.items[i].x;
+                qr_y = cv.items[i].y;
+                qr_w = (cv.items[i].qrSize + 8) * cv.items[i].scale;
+                qr_h = qr_w;
+            }
+        }
+        expect(qr_x > 0, "setup screen has QR");
+        int bounds_ok = 1;
+        int no_qr_overlap = 1;
+        for (int i = 0; i < cv.count; i++) {
+            const canvas_item_t *it = &cv.items[i];
+            int w = (it->type == CI_QR) ? qr_w : it->w;
+            int h = (it->type == CI_QR) ? qr_h : it->h;
+            if (it->x < 0 || it->y < 0 || it->x + w > 1600 || it->y + h > 1200) {
+                bounds_ok = 0;
+            }
+            if (it->type == CI_TEXT) {
+                int overlap_x = (it->x < qr_x + qr_w) && (it->x + w > qr_x);
+                int overlap_y = (it->y < qr_y + qr_h) && (it->y + h > qr_y);
+                if (overlap_x && overlap_y) {
+                    no_qr_overlap = 0;
+                }
+            }
+        }
+        expect(bounds_ok, "setup screen all items inside 1600x1200");
+        expect(no_qr_overlap, "setup screen text does not overlap QR");
+    }
+
+    /* 6. Boot screen layout centered and inside 1600x1200 */
+    {
+        static canvas_t cv;
+        const char *blines[] = { "AP: EK410_603839", "IP: 192.168.4.1" };
+        expect(canvas_fill_boot_screen(&cv, "EK410 SETUP", blines, 2) == 0,
+               "canvas_fill_boot_screen succeeds");
+        expect(cv.count == 3, "boot screen has title + 2 body lines");
+        int ok = 1;
+        for (int i = 0; i < cv.count; i++) {
+            if (cv.items[i].x < 0 || cv.items[i].x + cv.items[i].w > 1600 ||
+                cv.items[i].y < 0 || cv.items[i].y + cv.items[i].h > 1200) {
+                ok = 0;
+            }
+        }
+        expect(ok, "boot screen items inside 1600x1200");
+    }
+}
+
 int main(void)
 {
     check_qr_finder_and_quiet_zone(1, 20, 20);
     check_qr_finder_and_quiet_zone(4, 100, 100);
     check_qr_finder_and_quiet_zone(12, 1094, 430);
     test_utf8_invalid_and_wrap();
+    test_proportional_latin_and_layouts();
     printf("RESULT: %s - %d checks, %d failed\n", fails ? "fail" : "pass", checks, fails);
     return fails ? 1 : 0;
 }

@@ -3,7 +3,7 @@
  * @brief Canvas draw-list: JSON parse + per-pixel evaluation + QR encoding.
  *
  * Rendering is per-pixel over logical landscape 1600x1200 (C61 has no full
- * framebuffer). Text supports UTF-8 ASCII (8x16) + CJK (16x16 GB2312 set).
+ * framebuffer). Text supports UTF-8 Latin (Inter proportional) + CJK (16x16 GB2312 set).
  * QR payloads (max 2 per canvas) are encoded up-front with Nayuki qrcodegen.
  */
 #include <string.h>
@@ -17,7 +17,7 @@
 
 #include "canvas.h"
 #include "app_epd.h"
-#include "font8x16.h"
+#include "font_latin.h"
 #include "font_hz16.h"
 #include "epd709.h"
 
@@ -42,8 +42,9 @@ static SemaphoreHandle_t qr_mux(void)
     return s_qrMux;
 }
 
-static char ascii_fallback_cp(uint32_t cp);
-static int cell_w_for_cp(uint32_t cp);
+static uint32_t latin_fallback_cp(uint32_t cp);
+static int glyph_advance_px(uint32_t cp, int scale);
+static int measure_line_px(const char *s, int scale);
 static int utf8_decode(const char *s, int *advance, uint32_t *cp);
 
 /* Copy UTF-8 without splitting a multibyte sequence (strlcpy can truncate mid-glyph). */
@@ -138,12 +139,12 @@ int canvas_parse_json(const cJSON *root, canvas_t *cv, char *errBuf, int errLen)
             item->scale = json_int(it, "scale", 3);
             if (item->scale < 1) item->scale = 1;
             if (item->scale > CANVAS_TEXT_SCALE_MAX) item->scale = CANVAS_TEXT_SCALE_MAX;
-            /* UTF-8 advance: ASCII / punctuation-fallback 8px, CJK/emoji cell 16px. */
-            int lines = 1, maxAdv = 0, adv = 0;
+            /* UTF-8 advance: proportional Inter Latin, 16*scale CJK cell. */
+            int lines = 1, maxW = 0, adv = 0;
             for (int i = 0; item->text[i];) {
                 if (item->text[i] == '\n') {
-                    if (adv > maxAdv) {
-                        maxAdv = adv;
+                    if (adv > maxW) {
+                        maxW = adv;
                     }
                     lines++;
                     adv = 0;
@@ -153,13 +154,13 @@ int canvas_parse_json(const cJSON *root, canvas_t *cv, char *errBuf, int errLen)
                 int step = 1;
                 uint32_t cp = 0;
                 utf8_decode(item->text + i, &step, &cp);
-                adv += cell_w_for_cp(cp);
+                adv += glyph_advance_px(cp, item->scale);
                 i += step;
             }
-            if (adv > maxAdv) {
-                maxAdv = adv;
+            if (adv > maxW) {
+                maxW = adv;
             }
-            item->w = maxAdv * item->scale;
+            item->w = maxW;
             item->h = lines * (HZ16_H * item->scale + item->scale);
         } else if (!strcasecmp(type->valuestring, "rect")) {
             item->type = CI_RECT;
@@ -230,46 +231,29 @@ int canvas_parse_json(const cJSON *root, canvas_t *cv, char *errBuf, int errLen)
 
 /* ---------- per-pixel evaluation ---------- */
 
-static unsigned char ascii_glyph_bit(char c, int row, int col)
-{
-    if (c < FONT_FIRST || c > FONT_LAST) {
-        c = '?';
-    }
-    const unsigned char *g = font8x16[c - FONT_FIRST];
-    return (g[row] >> (FONT_W - 1 - col)) & 1;
-}
-
-/* Map common Unicode punctuation (often pasted from Word/IME) to ASCII so
- * dashes / quotes / bullets render instead of hollow boxes. */
-static char ascii_fallback_cp(uint32_t cp)
+/* Map unsupported Unicode punctuation (often pasted from Word/IME) to a
+ * supported glyph so dashes / quotes / bullets render instead of hollow boxes.
+ * Characters natively present in font_latin are handled directly there. */
+static uint32_t latin_fallback_cp(uint32_t cp)
 {
     if (cp >= 0xFF01 && cp <= 0xFF5E) {
-        return (char)(cp - 0xFEE0); /* fullwidth ASCII */
+        return cp - 0xFEE0; /* fullwidth ASCII */
     }
     switch (cp) {
-    case 0x2010: case 0x2011: case 0x2012: case 0x2013:
-    case 0x2014: case 0x2015: case 0x2212: case 0xFE58:
+    case 0x2010: case 0x2011: case 0x2012:
+    case 0x2015: case 0x2212: case 0xFE58:
     case 0xFE63: case 0xFF0D:
         return '-';
-    case 0x2018: case 0x2019: case 0x201A: case 0x2032:
+    case 0x201A: case 0x2032:
         return '\'';
-    case 0x201C: case 0x201D: case 0x201E: case 0x2033:
+    case 0x201E: case 0x2033:
         return '"';
-    case 0x2022: case 0x00B7: case 0x2023: case 0x2043:
-    case 0x30FB: /* ・ */
-        return '*';
-    case 0x2026:
-        return '.';
-    case 0x00A0: case 0x3000:
+    case 0x2023: case 0x2043: case 0x30FB: /* • stand-ins */
+        return 0x2022;
+    case 0x3000:
         return ' ';
-    case 0x00D7: case 0x2715: case 0x2716: /* × ✕ ✖ */
-        return 'x';
-    case 0x00F7: /* ÷ */
-        return '/';
-    case 0x2190: return '<';
-    case 0x2192: return '>';
-    case 0x2191: return '^';
-    case 0x2193: return 'v';
+    case 0x2715: case 0x2716: /* ✕ ✖ */
+        return 0x00D7;
     default:
         return 0;
     }
@@ -314,30 +298,58 @@ static int utf8_decode(const char *s, int *advance, uint32_t *cp)
     return -1;
 }
 
-static int cell_w_for_cp(uint32_t cp)
+static int glyph_advance_px(uint32_t cp, int scale)
 {
     /* C0 controls other than the '\n' the loops stop at (e.g. the '\r' of a
      * CRLF payload) take no cell — they used to draw a trailing '?'. */
     if (cp < 0x20 || cp == 0x7F) {
         return 0;
     }
-    if (cp < 0x80 || ascii_fallback_cp(cp)) {
-        return FONT_W;
+    if (scale < 1) {
+        scale = 1;
     }
-    return HZ16_W;
+    if (font_latin_has(cp)) {
+        return font_latin_advance_px(cp, scale);
+    }
+    uint32_t fb = latin_fallback_cp(cp);
+    if (fb) {
+        return font_latin_advance_px(fb, scale);
+    }
+    return HZ16_W * scale;
 }
 
-/* One bit of a character cell: ASCII 8x16, CJK 16x16, a box when the panel
-   font has no glyph for it. */
-static bool cell_glyph_bit(uint32_t cp, int gx, int gy)
+static int measure_line_px(const char *s, int scale)
 {
-    char fb = (cp < 0x80) ? (char)cp : ascii_fallback_cp(cp);
-    if (fb) {
-        if (gy >= FONT_H || gx >= FONT_W) {
-            return false;
-        }
-        return ascii_glyph_bit(fb, gy, gx) != 0;
+    int w = 0;
+    if (!s) {
+        return 0;
     }
+    for (int i = 0; s[i] && s[i] != '\n';) {
+        int step = 1;
+        uint32_t cp = 0;
+        utf8_decode(s + i, &step, &cp);
+        w += glyph_advance_px(cp, scale);
+        i += step;
+    }
+    return w;
+}
+
+/* One pixel of a character cell: Inter proportional Latin or CJK 16x16, or a
+ * hollow box when the panel font has no glyph for it. (lx, ly) are screen px. */
+static bool cell_glyph_bit(uint32_t cp, int scale, int lx, int ly)
+{
+    if (scale < 1) {
+        scale = 1;
+    }
+    if (font_latin_has(cp)) {
+        return font_latin_pixel(cp, scale, lx, ly);
+    }
+    uint32_t fb = latin_fallback_cp(cp);
+    if (fb) {
+        return font_latin_pixel(fb, scale, lx, ly);
+    }
+    int gx = lx / scale;
+    int gy = ly / scale;
     /* Panel font is BMP GB2312 only — emoji / rare CJK / non-BMP → box. */
     uint8_t bits[32];
     bool have = (cp <= 0xFFFF) && hz16_lookup((uint16_t)cp, bits);
@@ -356,8 +368,8 @@ static bool cell_glyph_bit(uint32_t cp, int gx, int gy)
    pixel used to re-decode the UTF-8 string to find its cell: a screen of
    long text spent ~37 s in there — more than the panel's own refresh. */
 typedef struct {
-    int x0;          /* cell start, font pixels from the item's left edge   */
-    uint8_t w;       /* cell width in font pixels (0: a control character)  */
+    int x0;          /* cell start, screen pixels from the item's left edge */
+    uint16_t w;      /* cell width in screen pixels at it->scale            */
     uint32_t cp;
 } text_cell_t;
 
@@ -377,6 +389,7 @@ static text_cache_t *text_cache_build(const canvas_item_t *it)
     if (!tc) {
         return NULL;
     }
+    int scale = it->scale > 0 ? it->scale : 1;
     int cursor = 0, line = 0, idx = 0;
     while (it->text[idx] && tc->ncells < CANVAS_TEXT_MAX) {
         if (it->text[idx] == '\n') {
@@ -391,7 +404,7 @@ static text_cache_t *text_cache_build(const canvas_item_t *it)
         utf8_decode(it->text + idx, &adv, &cp);
         text_cell_t *c = &tc->cell[tc->ncells++];
         c->x0 = cursor;
-        c->w = (uint8_t)cell_w_for_cp(cp);
+        c->w = (uint16_t)glyph_advance_px(cp, scale);
         c->cp = cp;
         cursor += c->w;
         idx += adv;
@@ -412,35 +425,36 @@ static bool text_pixel_cached(const canvas_item_t *it, const text_cache_t *tc, i
     if (x < it->x || y < it->y || x >= it->x + it->w || y >= it->y + it->h) {
         return false;
     }
-    const int lineH = HZ16_H * it->scale + it->scale;
+    const int scale = it->scale > 0 ? it->scale : 1;
+    const int lineH = HZ16_H * scale + scale;
     const int line = (y - it->y) / lineH;
     const int py = (y - it->y) % lineH;
-    if (py >= HZ16_H * it->scale || line >= tc->nlines) {
+    if (py >= HZ16_H * scale || line >= tc->nlines) {
         return false;
     }
-    const int q = (x - it->x) / it->scale; /* font pixels from the item's left edge */
-    if (item_index != s_memo_item || line != s_memo_line || q != s_memo_q) {
+    const int px = x - it->x; /* screen pixels from the item's left edge */
+    if (item_index != s_memo_item || line != s_memo_line || px != s_memo_q) {
         int lo = tc->first[line], hi = tc->first[line + 1];
-        while (lo < hi) { /* first cell of the line that starts after q */
+        while (lo < hi) { /* first cell of the line that starts after px */
             const int mid = (lo + hi) / 2;
-            if (tc->cell[mid].x0 <= q) {
+            if (tc->cell[mid].x0 <= px) {
                 lo = mid + 1;
             } else {
                 hi = mid;
             }
         }
         /* −1: before the first cell, past the last one, or a zero-width cell */
-        s_memo_cell = (lo == tc->first[line] || q >= tc->cell[lo - 1].x0 + tc->cell[lo - 1].w)
+        s_memo_cell = (lo == tc->first[line] || px >= tc->cell[lo - 1].x0 + tc->cell[lo - 1].w)
                           ? -1 : lo - 1;
         s_memo_item = item_index;
         s_memo_line = line;
-        s_memo_q = q;
+        s_memo_q = px;
     }
     if (s_memo_cell < 0) {
         return false;
     }
     const text_cell_t *c = &tc->cell[s_memo_cell];
-    return cell_glyph_bit(c->cp, q - c->x0, py / it->scale);
+    return cell_glyph_bit(c->cp, scale, px - c->x0, py);
 }
 
 /* multiline UTF-8 text; bbox precomputed at parse time */
@@ -449,13 +463,13 @@ static bool text_pixel(const canvas_item_t *it, int x, int y)
     if (x < it->x || y < it->y || x >= it->x + it->w || y >= it->y + it->h) {
         return false;
     }
-    int lineH = HZ16_H * it->scale + it->scale;
+    int scale = it->scale > 0 ? it->scale : 1;
+    int lineH = HZ16_H * scale + scale;
     int line = (y - it->y) / lineH;
     int py = (y - it->y) % lineH;
-    if (py >= HZ16_H * it->scale) {
+    if (py >= HZ16_H * scale) {
         return false;
     }
-    int gy = py / it->scale;
 
     /* seek to line */
     int idx = 0, cur = 0;
@@ -480,10 +494,9 @@ static bool text_pixel(const canvas_item_t *it, int x, int y)
         int adv = 1;
         uint32_t cp = 0;
         utf8_decode(it->text + idx, &adv, &cp);
-        int cw = cell_w_for_cp(cp);
-        int cellPx = cw * it->scale;
+        int cellPx = glyph_advance_px(cp, scale);
         if (px >= cursor && px < cursor + cellPx) {
-            return cell_glyph_bit(cp, (px - cursor) / it->scale, gy);
+            return cell_glyph_bit(cp, scale, px - cursor, py);
         }
         cursor += cellPx;
         idx += adv;
@@ -673,8 +686,7 @@ static int setup_add_text(canvas_t *cv, int x, int y, int scale, const char *tex
     it->scale = scale;
     it->color = 0x00; /* black */
     canvas_utf8_strlcpy(it->text, text, sizeof(it->text));
-    /* Approximate bounds for hit-testing / layout (ASCII-only setup copy). */
-    it->w = (int)strlen(it->text) * FONT_W * scale;
+    it->w = measure_line_px(it->text, scale);
     it->h = FONT_H * scale;
     return 0;
 }
@@ -723,13 +735,8 @@ int canvas_wrap_text_lines(const char *text, int scale,
 
     /* Match canvas_fill_text_screen side margin (48px each). */
     const int max_px = EPD_PANEL_W - 96;
-    /* Budget in unscaled font cells: glyph takes cell_w, screen uses *scale. */
-    const int max_cells = max_px / scale;
-    if (max_cells < HZ16_W) {
-        /* scale too large for even one CJK — caller should shrink; still proceed. */
-    }
     int count = 0;
-    int line_cells = 0;
+    int line_px = 0;
     int line_bytes = 0;
     int last_break_bytes = -1; /* soft-break point inside current line */
 
@@ -749,7 +756,7 @@ int canvas_wrap_text_lines(const char *text, int scale,
                 break;
             }
             lines[count][0] = '\0';
-            line_cells = 0;
+            line_px = 0;
             line_bytes = 0;
             last_break_bytes = -1;
             continue;
@@ -758,16 +765,16 @@ int canvas_wrap_text_lines(const char *text, int scale,
         int adv = 1;
         uint32_t cp = 0;
         utf8_decode(p, &adv, &cp);
-        int cw = cell_w_for_cp(cp);
+        int cw = glyph_advance_px(cp, scale);
 
-        if (line_bytes + adv >= CANVAS_TEXT_MAX || line_cells + cw > max_cells) {
+        if (line_bytes + adv >= CANVAS_TEXT_MAX || line_px + cw > max_px) {
             if (line_bytes == 0) {
                 /* Glyph alone exceeds width/buffer — force one cell. */
                 if (adv < CANVAS_TEXT_MAX) {
                     memcpy(lines[count], p, (size_t)adv);
                     lines[count][adv] = '\0';
                     line_bytes = adv;
-                    line_cells = cw;
+                    line_px = cw;
                 }
                 p += adv;
                 continue;
@@ -806,14 +813,7 @@ int canvas_wrap_text_lines(const char *text, int scale,
             }
             lines[count][kept] = '\0';
             line_bytes = kept;
-            line_cells = 0;
-            for (int j = 0; j < line_bytes;) {
-                int step = 1;
-                uint32_t rcp = 0;
-                utf8_decode(lines[count] + j, &step, &rcp);
-                line_cells += cell_w_for_cp(rcp);
-                j += step;
-            }
+            line_px = measure_line_px(lines[count], scale);
             last_break_bytes = -1;
             /* Current glyph not consumed yet — loop again without advancing p. */
             continue;
@@ -821,7 +821,7 @@ int canvas_wrap_text_lines(const char *text, int scale,
 
         memcpy(lines[count] + line_bytes, p, (size_t)adv);
         line_bytes += adv;
-        line_cells += cw;
+        line_px += cw;
         lines[count][line_bytes] = '\0';
         if (wrap_break_after(cp)) {
             last_break_bytes = line_bytes;
@@ -955,15 +955,7 @@ int canvas_fill_text_screen(canvas_t *cv, const char *const *lines, int line_cou
         it->color = fg;
         canvas_utf8_strlcpy(it->text, lines[i], sizeof(it->text));
 
-        int adv = 0;
-        for (int j = 0; it->text[j];) {
-            int step = 1;
-            uint32_t cp = 0;
-            utf8_decode(it->text + j, &step, &cp);
-            adv += cell_w_for_cp(cp);
-            j += step;
-        }
-        it->w = adv * scale;
+        it->w = measure_line_px(it->text, scale);
         it->h = HZ16_H * scale;
         if (dense) {
             it->x = margin;
@@ -1046,7 +1038,77 @@ int canvas_fill_setup_screen(canvas_t *cv, const char *ssid)
     qr->scale = qrScale;
     canvas_utf8_strlcpy(qr->text, kSetupUrl, sizeof(qr->text));
 
-    setup_add_text(cv, qrX, qrY + qrPx + 24, 2, "Scan after joining Wi-Fi");
+    int scanW = measure_line_px("Scan after joining Wi-Fi", 2);
+    int scanX = qrX + (qrPx - scanW) / 2;
+    if (scanX + scanW > EPD_PANEL_W - 24) {
+        scanX = EPD_PANEL_W - 24 - scanW;
+    }
+    if (scanX < 0) {
+        scanX = 0;
+    }
+    setup_add_text(cv, scanX, qrY + qrPx + 24, 2, "Scan after joining Wi-Fi");
     ESP_LOGI(TAG, "setup screen: ssid=%s qr=%dx%d scale=%d", ap, qrSize, qrSize, qrScale);
+    return 0;
+}
+
+int canvas_fill_boot_screen(canvas_t *cv, const char *title,
+                            const char *const *lines, int line_count)
+{
+    if (!cv) {
+        return -1;
+    }
+    memset(cv, 0, sizeof(*cv));
+    cv->bg = 0x11; /* white */
+
+    const int margin = 24;
+    if (title && title[0]) {
+        canvas_item_t *it = &cv->items[cv->count++];
+        it->type = CI_TEXT;
+        it->scale = 4;
+        it->color = 0x00;
+        canvas_utf8_strlcpy(it->text, title, sizeof(it->text));
+        it->w = measure_line_px(it->text, it->scale);
+        it->h = FONT_H * it->scale;
+        it->x = (EPD_PANEL_W - it->w) / 2;
+        if (it->x < margin) {
+            it->x = margin;
+        }
+        it->y = 120;
+    }
+
+    if (line_count < 0) {
+        line_count = 0;
+    }
+    const int body_scale = 2;
+    const int line_h = FONT_H * body_scale + 4;
+    int total_h = line_h * line_count;
+    int top = 320;
+    if (top + total_h > EPD_PANEL_H - 40) {
+        top = EPD_PANEL_H - 40 - total_h;
+    }
+    if (top < 200) {
+        top = 200;
+    }
+    for (int i = 0; i < line_count && cv->count < CANVAS_MAX_ITEMS; i++) {
+        if (!lines || !lines[i] || !lines[i][0]) {
+            continue;
+        }
+        int y = top + i * line_h;
+        if (y + FONT_H * body_scale > EPD_PANEL_H - margin) {
+            break;
+        }
+        canvas_item_t *it = &cv->items[cv->count++];
+        it->type = CI_TEXT;
+        it->scale = body_scale;
+        it->color = 0x00;
+        canvas_utf8_strlcpy(it->text, lines[i], sizeof(it->text));
+        it->w = measure_line_px(it->text, it->scale);
+        it->h = FONT_H * it->scale;
+        it->x = (EPD_PANEL_W - it->w) / 2;
+        if (it->x < margin) {
+            it->x = margin;
+        }
+        it->y = y;
+    }
     return 0;
 }

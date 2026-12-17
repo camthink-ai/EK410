@@ -62,6 +62,15 @@ typedef struct {
     char country[FACTORY_COUNTRY_MAX + 1];
 } factoryInfo_t;
 
+/* Local HTTP authentication & LAN HTTP toggle (NVS namespace "epcfg"). */
+typedef struct {
+    bool authConfigured;
+    bool lanHttpEnabled; /* default true */
+    char username[33];
+    uint8_t salt[16];
+    uint8_t hash[32];
+} securityAttr_t;
+
 /* Power / sleep policy (NVS). Default = always-on. */
 typedef enum {
     POWER_MODE_ALWAYS = 0,      /* stay awake; sleep_now = until MAIN */
@@ -193,6 +202,16 @@ void cfg_softap_pending_set(bool on);
  */
 int cfg_ble_idle_sec_get(void);
 void cfg_ble_idle_sec_set(int sec);
+
+/** Security config: cached in RAM on config_open() so HTTP/Wi-Fi hot paths
+ *  never touch NVS flash. */
+void cfg_get_security_attr(securityAttr_t *out);
+bool cfg_auth_configured(void);
+bool cfg_lan_http_enabled(void);
+esp_err_t cfg_set_auth_credentials(const char *username,
+                                   const uint8_t salt[16],
+                                   const uint8_t hash[32]);
+esp_err_t cfg_set_lan_http_enabled(bool enabled);
 
 #ifdef __cplusplus
 }

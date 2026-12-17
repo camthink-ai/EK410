@@ -6,7 +6,10 @@ Base URL: SoftAP `http://192.168.4.1`, or the device's STA IP after joining home
 
 Most JSON handlers return a flat object. Errors: `{"code":1,"msg":"..."}`.
 
-**There is no authentication**: every route below is open to anyone who can reach the device on either interface — see [security.md](security.md).
+**Authentication & LAN toggle (v1.3.15+)**:
+- First-time credential initialization (`POST /api/v1/system/setAuth`) is restricted to the physical SoftAP interface (`192.168.4.1`). Before credentials are set, STA LAN business routes return `403`, while SoftAP allows `authStatus`, `setAuth`, `ctprov`, `getDevInfo`, and factory `setFactoryInfo`.
+- Once configured, all routes except `GET /`, `GET /api/v1/system/authStatus`, and SoftAP `POST /api/v1/ctprov` require HTTP `Authorization: Basic <base64(user:password)>`. Five consecutive failures trigger a 10 s `429` lockout.
+- `lanHttpEnabled` (default `true`) controls whether port 80 HTTP is exposed on STA/LAN; when `false`, HTTP is served only on physical SoftAP. See [security.md](security.md).
 
 Limits: JSON bodies ≤ 16 KB and ≤ 8 nesting levels (deeper input is rejected before parsing); CT-Prov bodies ≤ 4 KB.
 
@@ -18,7 +21,11 @@ Product-facing API notes and examples: [CamThink Wiki · HTTP API](https://wiki.
 
 | Method | Path | Notes |
 |--------|------|-------|
-| GET | `/api/v1/system/getDevInfo` | `devName`, `devMac`, `deviceId`, **`sn` / `hwVer` / `hwModel` / `country`** (line-burned; empty string when unset), `fwVersion`, `ip`, `wifiConnected`, `wifiState`, `mqttConnected`, `mqttStarted`, `mqttReason`, `mqttLastError`, `httpServerUp`, `softapUp`, `bleProvUp`, `softApSsid` (plus `softApPass` while the SoftAP is up), `provisioned`, `panelOk`, `displayBusy`, `powerMode`, `sleepMin`, `wakeSec`, `uptime_s`, `batterySense` / `batteryMv` / `batteryPercent`, `otaPartition`, `otaPendingVerify`, **`otaState`** (`idle` \| `running` \| `failed`) and `otaError` after a failed attempt |
+| GET | `/api/v1/system/authStatus` | Open probe: `{configured,authenticated,softap,lanHttpEnabled,rateLimited,username?}` (`username` included only when authenticated) |
+| POST | `/api/v1/system/setAuth` | Initialize (SoftAP-only when unconfigured) or update admin credentials: `{username?,password,currentPassword?}` (password 8–64 printable ASCII; username 1–32 chars, no space or `:`) |
+| GET | `/api/v1/system/getSecurityParam` | `{authConfigured,username,lanHttpEnabled,softap}` |
+| POST | `/api/v1/system/setSecurityParam` | `{lanHttpEnabled}` — enable/disable STA LAN HTTP (deferred on SoftAP until hotspot closes) |
+| GET | `/api/v1/system/getDevInfo` | `devName`, `devMac`, `deviceId`, **`sn` / `hwVer` / `hwModel` / `country`** (line-burned; empty string when unset), `fwVersion`, `ip`, `wifiConnected`, `wifiState`, `mqttConnected`, `mqttStarted`, `mqttReason`, `mqttLastError`, `httpServerUp`, `softapUp`, `bleProvUp`, `authConfigured`, `lanHttpEnabled`, `softApSsid` (plus `softApPass` while the SoftAP is up), `provisioned`, `panelOk`, `displayBusy`, `powerMode`, `sleepMin`, `wakeSec`, `uptime_s`, `batterySense` / `batteryMv` / `batteryPercent`, `otaPartition`, `otaPendingVerify`, **`otaState`** (`idle` \| `running` \| `failed`) and `otaError` after a failed attempt |
 | GET | `/api/v1/system/getDiag` | On-demand diagnostics for validating a build on hardware: `heap` (`free`, `minFree`, `freeInt`, `minFreeInt`, `largestInt`, `freeSpiram`, `largestSpiram` — bytes) and `stackMin` (smallest free stack ever seen, bytes, per long-lived task) |
 | POST | `/api/v1/system/setDevInfo` | `{devName}` — 1..32 bytes of UTF‑8; longer names are rejected (`devName too long (max 32 bytes)`) |
 | POST | `/api/v1/system/setFactoryInfo` | Line burn-in into NVS namespace `factory` (survives `setDevFactory`): `{sn?,hwVer?,hwModel?,country?,overwrite?}`. At least one of the four strings; printable ASCII without spaces; lengths ≤ 32 / 16 / 24 / 8. `sn` is write-once — a different value needs `overwrite:true` **and** SoftAP up |
@@ -92,4 +99,4 @@ After a successful **user** refresh (`uploadFrame`, `displayUrl` / wake URL, can
 - Device type: `ek410_Eink`
 - Client ID: `ek410-{deviceId}`
 - Topics: `device/ek410_Eink/{deviceId}/uplink` ↔ `.../downlink`
-- Downlink (`{"cmd":"...","params":{...}}`): `ping` / `heartbeat`, `clear`, `render_text`, `render_canvas`, `display_url`, `reboot`, `sleep_now` / `sleep`, `set_power`. Display commands ack `queued`, then a completion `cmd_ack`; a sleep that cannot start gets a follow-up `cmd_ack` with `error`.
+- Downlink (`{"cmd":"...","params":{...}}`): `ping` / `heartbeat`, `clear`, `render_text`, `render_canvas`, `display_url`, `reboot`, `sleep_now` / `sleep`, `set_power`, `set_security` (`{"lanHttpEnabled":bool}`). Display commands ack `queued`, then buffer and flush a completion `cmd_ack` (`ok`/`displayed` or `error`) on MQTT reconnect; a sleep that cannot start gets a follow-up `cmd_ack` with `error`.

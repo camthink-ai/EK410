@@ -1063,6 +1063,22 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
 @media (max-height:500px) and (max-width:959.98px){
   body:not(.desktop) #page-display .disp-head {position:static}
 }
+.auth-gate{
+  position:fixed; inset:0; z-index:35; background:var(--bg,#f3f5f8);
+  display:flex; align-items:center; justify-content:center; padding:20px; overflow:auto
+}
+.auth-gate[hidden]{display:none}
+.auth-card{
+  width:min(420px,100%); background:#fff; border-radius:22px; padding:24px 22px;
+  box-shadow:0 20px 50px rgba(9,14,23,.14); border:1px solid rgba(15,23,42,.07)
+}
+.auth-head{display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px}
+.auth-brand{font-weight:700; font-size:17px; letter-spacing:-.01em; color:var(--ink)}
+.auth-card h2{margin:0 0 6px; font-size:19px; color:var(--ink)}
+.auth-desc{margin:0 0 14px; font-size:13px; line-height:1.5; color:var(--sub)}
+.auth-card .row{padding:0; min-height:48px}
+.auth-err{margin:10px 0 0; font-size:12.5px; color:#dc2626}
+.auth-err[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -1081,10 +1097,10 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
   <aside class="rail">
     <img class="logo" src="data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iOTIiIGhlaWdodD0iMjgiIHZpZXdCb3g9IjAgMCA5MiAyOCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPGcgY2xpcC1wYXRoPSJ1cmwoI2NsaXAwXzE0OF8xNDEzMykiPgo8cGF0aCBkPSJNNy40ODA2OCA4LjI0NDQ2QzguODk4ODYgOC4yNDQ0NiAxMC4xNTM0IDguNzg5OTEgMTEuMDgwNyA5LjY2MjY0SDEzLjgwOEMxMi40OTg5IDcuNTM1MzcgMTAuMTUzNCA2LjExNzE5IDcuNDgwNjggNi4xMTcxOUMzLjM4OTc3IDYuMTE3MTkgMC4wNjI1IDkuNDQ0NDYgMC4wNjI1IDEzLjUzNTRDMC4wNjI1IDE3LjYyNjMgMy4zODk3NyAyMC45NTM2IDcuNDgwNjggMjAuOTUzNkMxMC4xNTM0IDIwLjk1MzYgMTIuNDk4OSAxOS41MzU0IDEzLjgwOCAxNy40MDgxSDExLjA4MDdDMTAuMTUzNCAxOC4yODA4IDguODQ0MzIgMTguODI2MyA3LjQ4MDY4IDE4LjgyNjNDNC41MzUyMyAxOC44MjYzIDIuMTg5NzcgMTYuNDI2MyAyLjE4OTc3IDEzLjUzNTRDMi4xODk3NyAxMC42NDQ1IDQuNTg5NzcgOC4yNDQ0NiA3LjQ4MDY4IDguMjQ0NDZaIiBmaWxsPSIjRkZGRkZGIi8+CjxwYXRoIGQ9Ik0yNC44MjU2IDEwLjg2MjlDMjMuODQzOCAxMC4wOTkzIDIyLjY0MzggOS42MDg0IDIxLjI4MDEgOS42MDg0QzE4LjE3MTEgOS42MDg0IDE1LjYwNzQgMTIuMTcyIDE1LjYwNzQgMTUuMjgxMUMxNS42MDc0IDE4LjM5MDIgMTguMTcxMSAyMC45NTM5IDIxLjI4MDEgMjAuOTUzOUMyMi4zMTY1IDIwLjk1MzkgMjMuMjk4MyAyMC42ODExIDI0LjExNjUgMjAuMTkwMlYxNy40MDg0QzIzLjQ2MiAxOC4yODExIDIyLjQyNTYgMTguODI2NiAyMS4yODAxIDE4LjgyNjZDMTkuMzE2NSAxOC44MjY2IDE3LjczNDcgMTcuMjQ0OCAxNy43MzQ3IDE1LjI4MTFDMTcuNzM0NyAxMy4zMTc1IDE5LjMxNjUgMTEuNzM1NyAyMS4yODAxIDExLjczNTdDMjMuMjQzOCAxMS43MzU3IDI0LjgyNTYgMTMuMzE3NSAyNC44MjU2IDE1LjI4MTFWMTguMTE3NUgyNi45NTI5VjkuNjYyOTRIMjQuODI1NlYxMC44NjI5WiIgZmlsbD0iI0ZGRkZGRiIvPgo8cGF0aCBkPSJNMjYuOTUzNCAxOC44MjYySDI0LjgyNjJWMjAuOTUzNEgyNi45NTM0VjE4LjgyNjJaIiBmaWxsPSIjRjI0QTAwIi8+CjxwYXRoIGQ9Ik0zMS4yMDkzIDkuNjYyMTFIMjkuMDgyVjIxLjAwNzZIMzEuMjA5M1Y5LjY2MjExWiIgZmlsbD0iI0ZGRkZGRiIvPgo8cGF0aCBkPSJNNTEuNzcxOCA4Ljk1MzEySDQ5LjY0NDVWMjEuMDA3N0g1MS43NzE4VjguOTUzMTJaIiBmaWxsPSIjRkZGRkZGIi8+CjxwYXRoIGQ9Ik0zOS43MTgxIDkuNjYzMDlDMzguNDYzNiA5LjY2MzA5IDM3LjMxODEgMTAuMjA4NSAzNi41NTQ1IDExLjA4MTNDMzUuNzkwOCAxMC4yMDg1IDM0LjY0NTQgOS42NjMwOSAzMy4zOTA4IDkuNjYzMDlDMzIuODk5OSA5LjY2MzA5IDMyLjQwOSA5Ljc3MjE4IDMxLjk3MjcgOS44ODEyN1YxMi4zMzU4QzMyLjM1NDUgMTIuMDA4NSAzMi44NDU0IDExLjc5MDQgMzMuMzkwOCAxMS43OTA0QzM0LjUzNjMgMTEuNzkwNCAzNS41MTgxIDEyLjcxNzYgMzUuNTE4MSAxMy45MTc2VjIxLjAwODVIMzcuNjQ1NFYxMy45MTc2QzM3LjY0NTQgMTIuNzcyMiAzOC41NzI3IDExLjc5MDQgMzkuNzcyNyAxMS43OTA0QzQwLjkxODEgMTEuNzkwNCA0MS44OTk5IDEyLjcxNzYgNDEuODk5OSAxMy45MTc2VjIxLjAwODVINDQuMDI3MlYxMy45MTc2QzQzLjk3MjcgMTEuNTcyMiA0Mi4wNjM2IDkuNjYzMDkgMzkuNzE4MSA5LjY2MzA5WiIgZmlsbD0iI0ZGRkZGRiIvPgo8cGF0aCBkPSJNNzMuMDQ1MiA5LjY2MjExSDcwLjkxOFYyMS4wMDc2SDczLjA0NTJWOS42NjIxMVoiIGZpbGw9IiNGRkZGRkYiLz4KPHBhdGggZD0iTTY4Ljc4OTQgOS42NjIxMUg2Ni42NjIxVjIxLjAwNzZINjguNzg5NFY5LjY2MjExWiIgZmlsbD0iI0ZGRkZGRiIvPgo8cGF0aCBkPSJNNzUuMTcyMSA5LjY2MjExQzc0LjY4MTIgOS42NjIxMSA3NC4xOTAzIDkuNzcxMiA3My43NTM5IDkuODgwMjlWMTIuMzM0OEM3NC4xMzU3IDEyLjAwNzYgNzQuNjI2NiAxMS43ODk0IDc1LjE3MjEgMTEuNzg5NEM3Ni4zMTc1IDExLjc4OTQgNzcuMjk5NCAxMi43MTY3IDc3LjI5OTQgMTMuOTE2N1YyMS4wMDc2SDc5LjQyNjZWMTMuOTE2N0M3OS40MjY2IDExLjU3MTIgNzcuNTE3NSA5LjY2MjExIDc1LjE3MjEgOS42NjIxMVoiIGZpbGw9IiNGRkZGRkYiLz4KPHBhdGggZD0iTTgzLjY4IDYuMTE3MTlIODEuNTUyN1YyMS4wMDgxSDgzLjY4VjYuMTE3MTlaIiBmaWxsPSIjRkZGRkZGIi8+CjxwYXRoIGQ9Ik02MC4yNzk1IDkuNjYzMDlDNTkuNzg4NiA5LjY2MzA5IDU5LjI5NzcgOS43NzIxOCA1OC44NjEzIDkuODgxMjdWMTIuMzM1OEM1OS4yNDMxIDEyLjAwODUgNTkuNzM0MSAxMS43OTA0IDYwLjI3OTUgMTEuNzkwNEM2MS40MjUgMTEuNzkwNCA2Mi40MDY4IDEyLjcxNzYgNjIuNDA2OCAxMy45MTc2VjIxLjAwODVINjQuNTM0MVYxMy45MTc2QzY0LjUzNDEgMTEuNTcyMiA2Mi42MjUgOS42NjMwOSA2MC4yNzk1IDkuNjYzMDlaIiBmaWxsPSIjRkZGRkZGIi8+CjxwYXRoIGQ9Ik00Ni4wOTk2IDYuMTE3MTlWOC4yNDQ0Nkg1Ni4wMjY5VjIwLjk1MzZINTguMTU0MlY4LjI0NDQ2VjYuMTE3MTlINDYuMDk5NloiIGZpbGw9IiNGRkZGRkYiLz4KPHBhdGggZD0iTTg1LjUzNTkgMTUuMjgwM0w5MC44MjY5IDkuNjYyMTFIODcuODgxNEw4NC4zMzU5IDEzLjQyNTdWMTcuMDgwM0w4OC4yNjMyIDIwLjk1M0g5MS4yNjMyTDg1LjUzNTkgMTUuMjgwM1oiIGZpbGw9IiNGRkZGRkYiLz4KPHBhdGggZD0iTTY2Ljk4NDcgNS45NTI4NEw2NS40ODA1IDcuNDU3MDNMNjYuOTg0NyA4Ljk2MTIzTDY4LjQ4ODkgNy40NTcwM0w2Ni45ODQ3IDUuOTUyODRaIiBmaWxsPSIjRjI0QTAwIi8+CjxwYXRoIGQ9Ik02OS43OTc0IDMuNzA3NDlMNjguMTkxNCA0LjYzNDc3TDY5LjExODcgNi4yNDA4TDcwLjcyNDcgNS4zMTM1M0w2OS43OTc0IDMuNzA3NDlaIiBmaWxsPSIjRjI0QTAwIi8+CjxwYXRoIGQ9Ik02Ny41MjU5IDEuNTI1Mkw2NS45OTggMS45MzQ1N0w2Ni40MDc0IDMuNDYyNDVMNjcuOTM1MyAzLjA1MzA3TDY3LjUyNTkgMS41MjUyWiIgZmlsbD0iI0YyNEEwMCIvPgo8L2c+CjxkZWZzPgo8Y2xpcFBhdGggaWQ9ImNsaXAwXzE0OF8xNDEzMyI+CjxyZWN0IHdpZHRoPSI5MiIgaGVpZ2h0PSIyMi40ODg5IiBmaWxsPSJ3aGl0ZSIvPgo8L2NsaXBQYXRoPgo8L2RlZnM+Cjwvc3ZnPgo=" alt="CamThink">
     <nav id="railNav">
-      <button type="button" class="on" data-page="overview" data-i18n="nav.overview">概览</button>
-      <button type="button" data-page="network" data-i18n="nav.network">网络</button>
-      <button type="button" data-page="display" data-i18n="nav.display">显示</button>
-      <button type="button" data-page="system" data-i18n="nav.system">系统</button>
+      <button type="button" class="on" data-page="overview" data-i18n="nav.overview">Overview</button>
+      <button type="button" data-page="network" data-i18n="nav.network">Network</button>
+      <button type="button" data-page="display" data-i18n="nav.display">Display</button>
+      <button type="button" data-page="system" data-i18n="nav.system">System</button>
     </nav>
     <div class="foot"><a href="https://github.com/camthink-ai/EK410" target="_blank" rel="noopener">CamThink EK410</a></div>
   </aside>
@@ -1094,9 +1110,9 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
       <i class="ap-dot" aria-hidden="true"></i>
       <div class="ap-copy">
         <b data-i18n="banner.title">SoftAP is on</b>
-        <span data-i18n="banner.desc">Stays on while configuring; you can close it anytime.</span>
+        <span data-i18n="banner.desc">SSID EK410_xxxxxx (MAC suffix — not the EK410-deviceId name); password 12345678. Stays on while configuring.</span>
       </div>
-      <button class="btn" type="button" id="btnOpenBle" data-i18n="banner.ble">Open BLE</button>
+      <button class="btn" type="button" id="btnOpenBle" data-i18n="banner.ble">Use BLE</button>
       <button class="btn" type="button" id="btnCloseAp" data-i18n="banner.close">Close SoftAP</button>
     </div>
 
@@ -1108,41 +1124,41 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
           <div class="product">EK<em>410</em></div>
           <div class="tag">7.09″ Spectra 6 · 1600×1200</div>
           <div class="meta">
-            <span class="chip" id="chipWlan"><i></i><span data-i18n="ov.wlan_off">WLAN 未连接</span></span>
-            <span class="chip" id="chipMqtt"><i></i><span data-i18n="ov.mqtt_off">MQTT 未连接</span></span>
-            <span class="chip" id="chipAp" hidden><i></i><span data-i18n="ov.ap_on">热点开启</span></span>
+            <span class="chip" id="chipWlan"><i></i><span data-i18n="ov.wlan_off">WLAN disconnected</span></span>
+            <span class="chip" id="chipMqtt"><i></i><span data-i18n="ov.mqtt_off">MQTT disconnected</span></span>
+            <span class="chip" id="chipAp" hidden><i></i><span data-i18n="ov.ap_on">Hotspot on</span></span>
           </div>
           <div class="hero-bottom">
             <div><b>—</b><span>IP</span></div>
-            <div><b id="ovUptime" data-i18n="ov.uptime_val">2 分钟</b><span data-i18n="ov.uptime">运行</span></div>
+            <div><b id="ovUptime" data-i18n="ov.uptime_val">2 min</b><span data-i18n="ov.uptime">Uptime</span></div>
             <div><b>—</b><span>—</span></div>
           </div>
           <div class="hero-actions">
-            <button class="btn brand" type="button" onclick="go('network')" data-i18n="ov.cfg_net">配置网络</button>
-            <button class="btn" type="button" onclick="go('display')" data-i18n="ov.edit_screen">编辑画面</button>
+            <button class="btn brand" type="button" onclick="go('network')" data-i18n="ov.cfg_net">Configure network</button>
+            <button class="btn" type="button" onclick="go('display')" data-i18n="ov.edit_screen">Edit screen</button>
           </div>
           <div class="detail-line">
             <span>MAC <strong>—</strong></span>
             <span><span data-i18n="ov.sn">SN</span> <strong id="ovSnVal">—</strong></span>
-            <span><span data-i18n="ov.fw">固件</span> <strong>—</strong></span>
-            <span><span data-i18n="ov.part">分区</span> <strong>—</strong></span>
-            <span><span data-i18n="ov.sleep">休眠</span> <strong id="ovSleepVal" data-i18n="ov.sleep_on">常开</strong></span>
+            <span><span data-i18n="ov.fw">Firmware</span> <strong>—</strong></span>
+            <span><span data-i18n="ov.part">Partition</span> <strong id="ovPartVal">—</strong></span>
+            <span><span data-i18n="ov.sleep">Sleep</span> <strong id="ovSleepVal" data-i18n="ov.sleep_on">Always on</strong></span>
           </div>
         </div>
         <div class="ov-panel">
           <div class="ov-panel-head">
-            <b data-i18n="ov.panel_title">当前画面</b>
+            <b data-i18n="ov.panel_title">Current panel</b>
             <span class="ov-panel-meta" id="ovPanelMeta">—</span>
             <div class="seg orient-seg compact" id="ovOrientSeg" role="group" aria-label="Panel orientation">
-              <button type="button" class="on" data-orient="landscape" data-i18n="disp.orient_land">横</button>
-              <button type="button" data-orient="portrait" data-i18n="disp.orient_port">竖</button>
+              <button type="button" class="on" data-orient="landscape" data-i18n="disp.orient_land">Land</button>
+              <button type="button" data-orient="portrait" data-i18n="disp.orient_port">Port</button>
             </div>
-            <button class="btn tiny" type="button" id="btnOvRefreshPanel" data-i18n="ov.panel_refresh">刷新</button>
+            <button class="btn tiny" type="button" id="btnOvRefreshPanel" data-i18n="ov.panel_refresh">Refresh</button>
           </div>
           <div class="ov-panel-stage">
             <div class="ov-panel-frame">
               <canvas id="ovPanelCanvas" width="1600" height="1200" aria-label="Current panel"></canvas>
-              <div class="ov-panel-empty" id="ovPanelEmpty" data-i18n="ov.panel_empty">尚无已保存的画面。推屏后会出现在这里。</div>
+              <div class="ov-panel-empty" id="ovPanelEmpty" data-i18n="ov.panel_empty">No saved panel frame yet. It appears here after a push.</div>
             </div>
           </div>
         </div>
@@ -1157,38 +1173,38 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
         <div class="net-card" id="wifiCard">
           <h2 class="card-title">Wi‑Fi</h2>
           <div class="wifi-status" id="wifiStatus" data-state="idle">
-            <i></i><span id="wifiStatusText" data-i18n="net.st_idle">未连接</span>
+            <i></i><span id="wifiStatusText" data-i18n="net.st_idle">Disconnected</span>
             <em id="wifiStatusMeta"></em>
           </div>
           <div class="net-scan" id="wifiScanBlock">
             <div class="ssid-head">
-              <span class="card-sub" data-i18n="net.pick">选择附近网络</span>
+              <span class="card-sub" data-i18n="net.pick">Nearby networks</span>
               <div class="ssid-head-actions">
-                <button class="btn tiny" type="button" id="btnScanToggle" hidden data-i18n="net.scan_expand">展开</button>
-                <button class="btn tiny" type="button" id="btnScanWifi" data-i18n="net.refresh">刷新</button>
+                <button class="btn tiny" type="button" id="btnScanToggle" hidden data-i18n="net.scan_expand">Show networks</button>
+                <button class="btn tiny" type="button" id="btnScanWifi" data-i18n="net.refresh">Refresh</button>
               </div>
             </div>
             <div class="ssid-list" id="ssidList">
-              <div class="ssid-empty" id="ssidEmpty" data-i18n="net.scan_hint">点击「刷新」扫描附近 Wi‑Fi</div>
+              <div class="ssid-empty" id="ssidEmpty" data-i18n="net.scan_hint">Tap Refresh to scan nearby Wi‑Fi</div>
             </div>
           </div>
           <div class="row" id="rowWfSsid" style="margin-top:8px"><label>SSID<span class="req">*</span></label><input class="ghost grow" id="wfSsid" value="" placeholder="Required" data-i18n-placeholder="net.ssid_ph" autocomplete="off"></div>
-          <div class="err-msg" id="errWfSsid" data-i18n="err.ssid">请填写或选择 SSID</div>
-          <div class="row" id="rowWfPass"><label id="lblWfPass"><span data-i18n="net.pass">密码</span><span class="req" id="reqWfPass">*</span></label><input class="ghost grow" type="password" placeholder="Required for secured Wi‑Fi" data-i18n-placeholder="net.pass_ph_sec" id="wfPass" autocomplete="off"><button class="eye" type="button" id="eyeWfPass" data-i18n="net.show">显示</button></div>
-          <div class="err-msg" id="errWfPass" data-i18n="err.pass">加密网络请填写密码</div>
-          <div class="actions"><button class="btn solid" type="button" id="btnWifiSave" data-i18n="net.wifi_save">保存并连接</button></div>
+          <div class="err-msg" id="errWfSsid" data-i18n="err.ssid">Enter or select an SSID</div>
+          <div class="row" id="rowWfPass"><label id="lblWfPass"><span data-i18n="net.pass">Password</span><span class="req" id="reqWfPass">*</span></label><input class="ghost grow" type="password" placeholder="Required for secured Wi‑Fi" data-i18n-placeholder="net.pass_ph_sec" id="wfPass" autocomplete="off"><button class="eye" type="button" id="eyeWfPass" data-i18n="net.show">Show</button></div>
+          <div class="err-msg" id="errWfPass" data-i18n="err.pass">Password required for secured Wi‑Fi</div>
+          <div class="actions"><button class="btn solid" type="button" id="btnWifiSave" data-i18n="net.wifi_save">Save &amp; connect</button></div>
         </div>
         <div class="net-card" id="mqttCard">
           <h2 class="card-title">MQTT</h2>
-          <p class="card-lede" data-i18n="mq.hint">选择 MQTT 或 MQTTS（不跟端口自动推断）。Topic 遵循 NeoMind 标准 uplink / downlink。</p>
+          <p class="card-lede" data-i18n="mq.hint">Choose MQTT or MQTTS (not inferred from port). Topics follow NeoMind uplink / downlink.</p>
           <div class="conn-status" id="mqttStatus" data-state="disconnected">
-            <i></i><span id="mqStatusLabel" data-i18n="mq.disconnected">未连接</span>
+            <i></i><span id="mqStatusLabel" data-i18n="mq.disconnected">Disconnected</span>
           </div>
           <div class="mqtt-inline-busy" id="mqInlineBusy" hidden>
             <span class="mqtt-inline-dot" aria-hidden="true"></span>
-            <span id="mqInlineBusyText" data-i18n="toast.mqtt_test">正在测试 MQTT…</span>
+            <span id="mqInlineBusyText" data-i18n="toast.mqtt_test">Testing MQTT…</span>
           </div>
-          <div class="row"><label data-i18n="mq.transport">协议</label>
+          <div class="row"><label data-i18n="mq.transport">Protocol</label>
             <div class="grow" style="display:flex;justify-content:flex-end">
               <div class="mq-transport" id="mqTransport">
                 <button type="button" class="on" data-transport="mqtt">MQTT</button>
@@ -1197,26 +1213,26 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
             </div>
           </div>
           <div class="mq-tls-panel" id="mqTlsPanel" hidden data-verify="1">
-            <p class="card-lede" data-i18n="mq.tls_hint">MQTTS 默认用系统 CA 包校验（端口 8883）。可改自定义 CA，或关闭校验用于自签调试。</p>
-            <div class="row"><label data-i18n="mq.tls_verify">校验证书</label>
+            <p class="card-lede" data-i18n="mq.tls_hint">MQTTS verifies with the system CA bundle by default (port 8883). Use a custom CA, or turn verify off for self-signed labs.</p>
+            <div class="row"><label data-i18n="mq.tls_verify">Verify cert</label>
               <div class="grow" style="display:flex;justify-content:flex-end">
                 <div class="mq-transport" id="mqTlsVerify">
-                  <button type="button" class="on" data-verify="1" data-i18n="mq.tls_on">开启</button>
-                  <button type="button" data-verify="0" data-i18n="mq.tls_off">关闭</button>
+                  <button type="button" class="on" data-verify="1" data-i18n="mq.tls_on">On</button>
+                  <button type="button" data-verify="0" data-i18n="mq.tls_off">Off</button>
                 </div>
               </div>
             </div>
-            <p class="card-lede" id="mqTlsInsecureHint" hidden data-i18n="mq.tls_insecure_hint">已关闭校验：不验证服务器证书，仅建议内网/自签调试使用。</p>
-            <label class="card-lede" style="display:block;margin:8px 0 0" data-i18n="mq.tls_ca">自定义 CA（PEM）</label>
+            <p class="card-lede" id="mqTlsInsecureHint" hidden data-i18n="mq.tls_insecure_hint">Verify off: server certificate is not checked. Lab / self-signed only.</p>
+            <label class="card-lede" style="display:block;margin:8px 0 0" data-i18n="mq.tls_ca">Custom CA (PEM)</label>
             <textarea class="ghost" id="mqCaPem" spellcheck="false" autocomplete="off" data-i18n-placeholder="mq.tls_ca_ph" placeholder="-----BEGIN CERTIFICATE-----&#10;…&#10;-----END CERTIFICATE-----"></textarea>
-            <p class="card-lede" style="margin-top:8px" data-i18n="mq.tls_ca_hint">可选。留空则用系统 CA 包；填写后仅信任该证书。</p>
+            <p class="card-lede" style="margin-top:8px" data-i18n="mq.tls_ca_hint">Optional. Empty = system CA bundle; when set, only this CA is trusted.</p>
           </div>
-          <div class="row" id="rowMqHost"><label><span data-i18n="mq.host">服务器</span><span class="req">*</span></label><input class="ghost grow" id="mqHost" placeholder="Broker IP / hostname" data-i18n-placeholder="mq.host_ph" autocomplete="off"></div>
-          <div class="err-msg" id="errMqHost" data-i18n="err.host">请填写 MQTT 服务器</div>
-          <div class="row" id="rowMqPort"><label><span data-i18n="mq.port">端口</span><span class="req">*</span></label><input class="ghost grow" id="mqPort" type="number" min="1" max="65535" value="1883"></div>
-          <div class="err-msg" id="errMqPort" data-i18n="err.port">端口需为 1–65535</div>
+          <div class="row" id="rowMqHost"><label><span data-i18n="mq.host">Broker</span><span class="req">*</span></label><input class="ghost grow" id="mqHost" placeholder="Broker IP / hostname" data-i18n-placeholder="mq.host_ph" autocomplete="off"></div>
+          <div class="err-msg" id="errMqHost" data-i18n="err.host">Enter MQTT broker</div>
+          <div class="row" id="rowMqPort"><label><span data-i18n="mq.port">Port</span><span class="req">*</span></label><input class="ghost grow" id="mqPort" type="number" min="1" max="65535" value="1883"></div>
+          <div class="err-msg" id="errMqPort" data-i18n="err.port">Port must be 1–65535</div>
           <div class="row" id="rowMqCid"><label>Client ID</label><input class="ghost grow" id="mqCid" value="" placeholder="ek410-XXXXXXXX" data-i18n-placeholder="mq.cid_ph" autocomplete="off" readonly></div>
-          <div class="err-msg" id="errMqCid" data-i18n="err.cid">请填写 Client ID</div>
+          <div class="err-msg" id="errMqCid" data-i18n="err.cid">Enter Client ID</div>
           <div class="row"><label>QoS</label>
             <select class="ghost grow" id="mqQos">
               <option value="0" data-i18n="mq.qos0">QoS 0</option>
@@ -1224,29 +1240,29 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
               <option value="2" data-i18n="mq.qos2">QoS 2</option>
             </select>
           </div>
-          <div class="row"><label data-i18n="mq.user">用户名</label><input class="ghost grow" id="mqUser" placeholder="Optional" data-i18n-placeholder="common.optional" autocomplete="off"></div>
-          <div class="row"><label data-i18n="net.pass">密码</label><input class="ghost grow" id="mqPass" type="password" placeholder="Optional" data-i18n-placeholder="common.optional" autocomplete="off"><button class="eye" type="button" id="eyeMqPass" data-i18n="net.show">显示</button></div>
-          <details><summary data-i18n="mq.topic_details">查看 MQTT 主题</summary>
-          <p class="card-lede" data-i18n="mq.topic_hint">由 deviceId 自动生成，只读。</p>
+          <div class="row"><label data-i18n="mq.user">Username</label><input class="ghost grow" id="mqUser" placeholder="Optional" data-i18n-placeholder="common.optional" autocomplete="off"></div>
+          <div class="row"><label data-i18n="net.pass">Password</label><input class="ghost grow" id="mqPass" type="password" placeholder="Optional" data-i18n-placeholder="common.optional" autocomplete="off"><button class="eye" type="button" id="eyeMqPass" data-i18n="net.show">Show</button></div>
+          <details><summary data-i18n="mq.topic_details">MQTT topics</summary>
+          <p class="card-lede" data-i18n="mq.topic_hint">Derived from deviceId (read-only).</p>
           <div class="topics">
-            <div class="topic-row" id="rowTUp"><label data-i18n="mq.t_up">上报 uplink</label><code class="topic-val" id="tUp"></code></div>
-            <div class="err-msg" id="errTUp" style="padding:0" data-i18n="err.t_up">上报 topic 必填</div>
-            <div class="topic-row" id="rowTDown"><label data-i18n="mq.t_down">下行 downlink</label><code class="topic-val" id="tDown"></code></div>
-            <div class="err-msg" id="errTDown" style="padding:0" data-i18n="err.t_down">下行 topic 必填</div>
+            <div class="topic-row" id="rowTUp"><label data-i18n="mq.t_up">Uplink</label><code class="topic-val" id="tUp"></code></div>
+            <div class="err-msg" id="errTUp" style="padding:0" data-i18n="err.t_up">Uplink topic required</div>
+            <div class="topic-row" id="rowTDown"><label data-i18n="mq.t_down">Downlink</label><code class="topic-val" id="tDown"></code></div>
+            <div class="err-msg" id="errTDown" style="padding:0" data-i18n="err.t_down">Downlink topic required</div>
           </div>
           </details>
           <div class="actions">
-            <button class="btn" type="button" id="btnMqttTest" data-i18n="mq.test">测试连接</button>
-            <button class="btn solid" type="button" id="btnMqttSave" data-i18n="common.save">保存</button>
+            <button class="btn" type="button" id="btnMqttTest" data-i18n="mq.test">Test connection</button>
+            <button class="btn solid" type="button" id="btnMqttSave" data-i18n="common.save">Save</button>
           </div>
         </div>
       </div>
       <div class="prov-foot" id="provCard">
-        <h2 class="prov-title" data-i18n="prov.title">配网方式</h2>
-        <p class="prov-hint" data-i18n="prov.hint">SoftAP 与 BLE 二选一。先连家里 Wi‑Fi，再保存/测试 MQTT；连接时页面可能短暂无响应。</p>
+        <h2 class="prov-title" data-i18n="prov.title">Provisioning</h2>
+        <p class="prov-hint" data-i18n="prov.hint">SoftAP and BLE are alternatives. Join home Wi‑Fi first, then save/test MQTT; the page may pause briefly while connecting.</p>
         <div class="actions">
-          <button class="btn" type="button" id="btnOpenSoftAp" data-i18n="prov.open_ap">开启 SoftAP</button>
-          <button class="btn" type="button" id="btnOpenBleNet" data-i18n="prov.open_ble">开启 BLE（NeoLink）</button>
+          <button class="btn" type="button" id="btnOpenSoftAp" data-i18n="prov.open_ap">Open SoftAP</button>
+          <button class="btn" type="button" id="btnOpenBleNet" data-i18n="prov.open_ble">Open BLE (NeoLink)</button>
         </div>
         <p class="prov-hint" id="provErrHint" hidden></p>
       </div>
@@ -1257,24 +1273,24 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
       <div class="disp-head">
         <div class="disp-head-row">
           <div class="mode-switch" id="modeSwitch">
-            <button type="button" class="on" data-mode="image" data-i18n="disp.image">图片</button>
-            <button type="button" data-mode="editor" data-i18n="disp.editor">编辑器</button>
+            <button type="button" class="on" data-mode="image" data-i18n="disp.image">Image</button>
+            <button type="button" data-mode="editor" data-i18n="disp.editor">Editor</button>
             <button type="button" data-mode="md">Markdown</button>
           </div>
           <div class="seg orient-seg" id="orientSeg" role="group" aria-label="Panel orientation">
-            <button type="button" class="on" data-orient="landscape" data-i18n="disp.orient_land">横</button>
-            <button type="button" data-orient="portrait" data-i18n="disp.orient_port">竖</button>
+            <button type="button" class="on" data-orient="landscape" data-i18n="disp.orient_land">Land</button>
+            <button type="button" data-orient="portrait" data-i18n="disp.orient_port">Port</button>
           </div>
         </div>
         <div class="disp-head-row disp-tools-row">
           <div class="preview-toggles">
-            <div class="seg" id="colorSeg" data-i18n-title="disp.color_title" title="原色 vs Spectra 6 量化">
-              <button type="button" data-color="source" data-i18n="disp.source">原色</button>
-              <button type="button" class="on" data-color="eink"><span data-i18n="disp.eink">墨水六色</span><span class="palette-dots" aria-hidden="true"><i style="background:#000"></i><i style="background:#fff;outline:1px solid #ccc"></i><i style="background:#ef4444"></i><i style="background:#facc15"></i><i style="background:#2563eb"></i><i style="background:#16a34a"></i></span></button>
+            <div class="seg" id="colorSeg" data-i18n-title="disp.color_title" title="Original vs Spectra 6 quantize">
+              <button type="button" data-color="source" data-i18n="disp.source">Original</button>
+              <button type="button" class="on" data-color="eink"><span data-i18n="disp.eink">E‑ink 6</span><span class="palette-dots" aria-hidden="true"><i style="background:#000"></i><i style="background:#fff;outline:1px solid #ccc"></i><i style="background:#ef4444"></i><i style="background:#facc15"></i><i style="background:#2563eb"></i><i style="background:#16a34a"></i></span></button>
             </div>
-            <button type="button" class="chip-btn" id="btnLayoutGuide" data-i18n="disp.layout">布局辅助</button>
+            <button type="button" class="chip-btn" id="btnLayoutGuide" data-i18n="disp.layout">Layout guides</button>
           </div>
-          <button class="btn solid push" type="button" id="dispPush" data-i18n="disp.push">刷到屏幕</button>
+          <button class="btn solid push" type="button" id="dispPush" data-i18n="disp.push">Push to screen</button>
         </div>
       </div>
 
@@ -1282,7 +1298,7 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
         <!-- 图片 -->
         <div class="mode-view img-mode" id="mode-image">
           <div class="stage">
-            <div class="stage-meta"><b data-i18n="disp.content_preview">内容预览</b><span id="imgStageHint">1600×1200 · 墨水六色</span></div>
+            <div class="stage-meta"><b data-i18n="disp.content_preview">Content preview</b><span id="imgStageHint">1600×1200 · E‑ink 6</span></div>
             <div class="bezel">
               <div class="epd-frame" id="imgFrameWrap">
                 <canvas id="imgPv" width="800" height="600"></canvas>
@@ -1294,33 +1310,33 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
             </div>
           </div>
           <aside class="side-panel">
-            <h2 class="card-title" data-i18n="disp.img_src">图片来源</h2>
+            <h2 class="card-title" data-i18n="disp.img_src">Image source</h2>
             <div class="dropzone" id="imgDrop" role="button" tabindex="0">
-              <strong data-i18n="disp.upload">上传本地图片</strong>
-              <span data-i18n="disp.upload_hint">点击选择或拖入 · JPG / PNG / WebP</span>
+              <strong data-i18n="disp.upload">Upload image</strong>
+              <span data-i18n="disp.upload_hint">Click or drop · JPG / PNG / WebP</span>
             </div>
-            <div class="or" data-i18n="disp.or_url">或填 URL</div>
+            <div class="or" data-i18n="disp.or_url">Or enter URL</div>
             <div class="row"><label>URL</label><input class="ghost grow" id="imgUrl" placeholder="https://…/image.png" style="text-align:left"></div>
-            <h3 class="card-sub" data-i18n="disp.fit">适应方式</h3>
+            <h3 class="card-sub" data-i18n="disp.fit">Fit</h3>
             <div class="fit-pills" id="fitPills">
-              <button type="button" class="on" data-fit="cover" data-i18n="disp.fit_cover">铺满裁切</button>
-              <button type="button" data-fit="contain" data-i18n="disp.fit_contain">完整显示</button>
-              <button type="button" data-fit="fill" data-i18n="disp.fit_fill">拉伸</button>
+              <button type="button" class="on" data-fit="cover" data-i18n="disp.fit_cover">Cover</button>
+              <button type="button" data-fit="contain" data-i18n="disp.fit_contain">Contain</button>
+              <button type="button" data-fit="fill" data-i18n="disp.fit_fill">Stretch</button>
             </div>
-            <h3 class="card-sub" data-i18n="disp.dither">抖动算法</h3>
+            <h3 class="card-sub" data-i18n="disp.dither">Dither</h3>
             <div class="fit-pills" id="ditherPills">
               <button type="button" class="on" data-dither="fs" data-i18n="disp.dither_fs">Floyd‑Steinberg</button>
               <button type="button" data-dither="atkinson" data-i18n="disp.dither_atk">Atkinson</button>
             </div>
-            <h3 class="card-sub" data-i18n="disp.tone">色彩风格</h3>
+            <h3 class="card-sub" data-i18n="disp.tone">Color profile</h3>
             <div class="fit-pills" id="tonePills">
-              <button type="button" class="on" data-tone="natural" data-i18n="disp.tone_natural">自然</button>
-              <button type="button" data-tone="vivid" data-i18n="disp.tone_vivid">鲜艳</button>
-              <button type="button" data-tone="crisp" data-i18n="disp.tone_crisp">文档</button>
+              <button type="button" class="on" data-tone="natural" data-i18n="disp.tone_natural">Natural</button>
+              <button type="button" data-tone="vivid" data-i18n="disp.tone_vivid">Vivid</button>
+              <button type="button" data-tone="crisp" data-i18n="disp.tone_crisp">Crisp</button>
             </div>
             <div class="actions">
-              <button class="btn" type="button" id="btnImgUrl" data-i18n="disp.load_preview">加载预览</button>
-              <button class="btn" type="button" id="btnLastFrame" data-i18n="disp.load_screen">读取当前屏</button>
+              <button class="btn" type="button" id="btnImgUrl" data-i18n="disp.load_preview">Load preview</button>
+              <button class="btn" type="button" id="btnLastFrame" data-i18n="disp.load_screen">Load from panel</button>
             </div>
           </aside>
         </div>
@@ -1328,14 +1344,14 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
         <!-- 编辑器：桌面 左轨+画布+右检查器；手机 画布+底栏+半屏 sheet -->
         <div class="mode-view ed-mode" id="mode-editor" hidden>
           <aside class="ed-tools" id="edTools" aria-label="Add tools">
-            <button type="button" data-tool="text"><span class="ico">T</span><span data-i18n="ed.text">文字</span></button>
-            <button type="button" data-tool="image"><span class="ico">▣</span><span data-i18n="ed.image">图片</span></button>
-            <button type="button" data-tool="rect"><span class="ico">□</span><span data-i18n="ed.rect">方框</span></button>
-            <button type="button" data-tool="qr"><span class="ico">QR</span><span data-i18n="ed.qr">二维码</span></button>
+            <button type="button" data-tool="text"><span class="ico">T</span><span data-i18n="ed.text">Text</span></button>
+            <button type="button" data-tool="image"><span class="ico">▣</span><span data-i18n="ed.image">Image</span></button>
+            <button type="button" data-tool="rect"><span class="ico">□</span><span data-i18n="ed.rect">Box</span></button>
+            <button type="button" data-tool="qr"><span class="ico">QR</span><span data-i18n="ed.qr">QR code</span></button>
           </aside>
 
           <div class="stage">
-            <div class="stage-meta"><b data-i18n="disp.layout_preview">布局预览</b><span id="edStageHint">拖拽定位 · 墨水六色</span></div>
+            <div class="stage-meta"><b data-i18n="disp.layout_preview">Layout preview</b><span id="edStageHint">Drag to place · E‑ink 6</span></div>
             <div class="bezel">
               <div class="epd-frame">
                 <canvas id="pv" width="800" height="600"></canvas>
@@ -1350,8 +1366,8 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
           <aside class="ed-inspector-host" id="edInspectorHost"></aside>
 
           <nav class="ed-dock" id="edDock" aria-label="Editor dock">
-            <button type="button" id="btnEdDockAdd" data-i18n="ed.add">添加</button>
-            <button type="button" id="btnEdDockLayers" data-i18n="ed.layers">图层</button>
+            <button type="button" id="btnEdDockAdd" data-i18n="ed.add">Add</button>
+            <button type="button" id="btnEdDockLayers" data-i18n="ed.layers">Layers</button>
           </nav>
 
           <div class="ed-sheet" id="edSheet" hidden data-mode="layers">
@@ -1360,7 +1376,7 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
               <div class="ed-sheet-grab" aria-hidden="true"></div>
               <div class="ed-sheet-head">
                 <button type="button" class="icon-btn" id="edSheetBack" hidden aria-label="Back">←</button>
-                <span class="title" id="edSheetTitle" data-i18n="ed.layers">图层</span>
+                <span class="title" id="edSheetTitle" data-i18n="ed.layers">Layers</span>
                 <button type="button" class="icon-btn" id="edSheetClose" aria-label="Close">✕</button>
               </div>
               <div class="ed-sheet-body" id="edSheetBody"></div>
@@ -1370,90 +1386,90 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
           <!-- Shared chrome: relocated to inspector (desktop) or sheet (phone) -->
           <div id="edChrome" hidden>
             <div class="ed-add-strip" id="edAddStrip">
-              <button type="button" data-tool="text" data-i18n="ed.text">文字</button>
-              <button type="button" data-tool="image" data-i18n="ed.image">图片</button>
-              <button type="button" data-tool="rect" data-i18n="ed.rect">方框</button>
-              <button type="button" data-tool="qr" data-i18n="ed.qr">二维码</button>
+              <button type="button" data-tool="text" data-i18n="ed.text">Text</button>
+              <button type="button" data-tool="image" data-i18n="ed.image">Image</button>
+              <button type="button" data-tool="rect" data-i18n="ed.rect">Box</button>
+              <button type="button" data-tool="qr" data-i18n="ed.qr">QR code</button>
             </div>
             <div class="insp-section" id="edPanelCanvas">
-              <h2 class="card-title" data-i18n="ed.canvas">画布</h2>
-              <div class="row" id="rowEdBg"><label data-i18n="ed.bg">背景</label>
+              <h2 class="card-title" data-i18n="ed.canvas">Canvas</h2>
+              <div class="row" id="rowEdBg"><label data-i18n="ed.bg">Background</label>
                 <select class="ghost grow" id="edCanvasBg">
-                  <option value="white" data-i18n="color.white" selected>白</option>
-                  <option value="black" data-i18n="color.black">黑</option>
-                  <option value="red" data-i18n="color.red">红</option>
-                  <option value="yellow" data-i18n="color.yellow">黄</option>
-                  <option value="blue" data-i18n="color.blue">蓝</option>
-                  <option value="green" data-i18n="color.green">绿</option>
+                  <option value="white" data-i18n="color.white" selected>White</option>
+                  <option value="black" data-i18n="color.black">Black</option>
+                  <option value="red" data-i18n="color.red">Red</option>
+                  <option value="yellow" data-i18n="color.yellow">Yellow</option>
+                  <option value="blue" data-i18n="color.blue">Blue</option>
+                  <option value="green" data-i18n="color.green">Green</option>
                 </select>
               </div>
             </div>
             <div class="insp-section grow" id="edPanelLayers">
-              <h2 class="card-title" data-i18n="ed.layers">图层</h2>
+              <h2 class="card-title" data-i18n="ed.layers">Layers</h2>
               <div class="layers" id="layerList">
                 <button class="layer on" type="button" data-id="t1" data-type="text"
                   data-content="CamThink EK410" data-x="120" data-y="200" data-scale="3" data-color="black">
                   <i class="swatch" style="background:#090e17"></i>
-                  <span class="meta"><b data-i18n="ed.text">文字</b><small>CamThink EK410</small></span>
+                  <span class="meta"><b data-i18n="ed.text">Text</b><small>CamThink EK410</small></span>
                 </button>
                 <button class="layer" type="button" data-id="t2" data-type="text"
                   data-content="Hello, world" data-x="120" data-y="280" data-scale="2" data-color="black">
                   <i class="swatch" style="background:#090e17"></i>
-                  <span class="meta"><b data-i18n="ed.text">文字</b><small data-i18n="ed.hello">Hello, world</small></span>
+                  <span class="meta"><b data-i18n="ed.text">Text</b><small data-i18n="ed.hello">Hello, world</small></span>
                 </button>
                 <button class="layer" type="button" data-id="r1" data-type="rect"
                   data-content="" data-x="80" data-y="80" data-w="220" data-h="48" data-color="red">
                   <i class="swatch" style="background:#ef4444"></i>
-                  <span class="meta"><b data-i18n="ed.swatch">色块</b><small data-i18n="ed.swatch_sub">品牌橙 → 红</small></span>
+                  <span class="meta"><b data-i18n="ed.swatch">Swatch</b><small data-i18n="ed.swatch_sub">Brand orange → red</small></span>
                 </button>
                 <button class="layer" type="button" data-id="q1" data-type="qr"
                   data-content="https://wiki.camthink.ai" data-x="1180" data-y="880" data-size="160" data-color="black">
                   <i class="swatch" style="background:#090e17"></i>
-                  <span class="meta"><b data-i18n="ed.qr">二维码</b><small>wiki.camthink.ai</small></span>
+                  <span class="meta"><b data-i18n="ed.qr">QR code</b><small>wiki.camthink.ai</small></span>
                 </button>
               </div>
               <div class="layer-ops">
-                <button class="btn" type="button" id="btnLayerUp" data-i18n="ed.up">上层</button>
-                <button class="btn" type="button" id="btnLayerDown" data-i18n="ed.down">下层</button>
-                <button class="btn" type="button" id="btnLayerDel" data-i18n="ed.del">删除</button>
+                <button class="btn" type="button" id="btnLayerUp" data-i18n="ed.up">Up</button>
+                <button class="btn" type="button" id="btnLayerDown" data-i18n="ed.down">Down</button>
+                <button class="btn" type="button" id="btnLayerDel" data-i18n="ed.del">Delete</button>
               </div>
             </div>
             <div class="insp-divider" id="edInspDiv" aria-hidden="true"></div>
             <div class="insp-section" id="edPanelProps">
-              <h2 class="card-title" data-i18n="ed.props">属性</h2>
-              <div class="props-empty" id="propsEmpty" hidden data-i18n="ed.props_empty">选中图层后在此编辑</div>
+              <h2 class="card-title" data-i18n="ed.props">Properties</h2>
+              <div class="props-empty" id="propsEmpty" hidden data-i18n="ed.props_empty">Select a layer to edit</div>
               <div class="props-fields" id="propsFields">
                 <div class="field-block" id="fieldContent">
                   <textarea class="ghost" id="layerContent">CamThink EK410</textarea>
                 </div>
                 <div class="field-block" id="fieldImage" hidden>
-                  <button class="btn" type="button" id="btnLayerReplaceImg" style="width:100%" data-i18n="ed.replace_img">更换图片</button>
-                  <h3 class="card-sub" data-i18n="disp.fit">适应方式</h3>
+                  <button class="btn" type="button" id="btnLayerReplaceImg" style="width:100%" data-i18n="ed.replace_img">Replace image</button>
+                  <h3 class="card-sub" data-i18n="disp.fit">Fit</h3>
                   <div class="fit-pills" id="edImgFitPills">
-                    <button type="button" data-fit="cover" data-i18n="disp.fit_cover">铺满裁切</button>
-                    <button type="button" data-fit="contain" data-i18n="disp.fit_contain">完整显示</button>
-                    <button type="button" data-fit="fill" data-i18n="disp.fit_fill">拉伸</button>
+                    <button type="button" data-fit="cover" data-i18n="disp.fit_cover">Cover</button>
+                    <button type="button" data-fit="contain" data-i18n="disp.fit_contain">Contain</button>
+                    <button type="button" data-fit="fill" data-i18n="disp.fit_fill">Stretch</button>
                   </div>
-                  <h3 class="card-sub" data-i18n="disp.dither">抖动算法</h3>
+                  <h3 class="card-sub" data-i18n="disp.dither">Dither</h3>
                   <div class="fit-pills" id="edImgDitherPills">
                     <button type="button" class="on" data-dither="fs" data-i18n="disp.dither_fs">Floyd‑Steinberg</button>
                     <button type="button" data-dither="atkinson" data-i18n="disp.dither_atk">Atkinson</button>
                   </div>
-                  <h3 class="card-sub" data-i18n="disp.tone">色彩风格</h3>
+                  <h3 class="card-sub" data-i18n="disp.tone">Color profile</h3>
                   <div class="fit-pills" id="edImgTonePills">
-                    <button type="button" class="on" data-tone="natural" data-i18n="disp.tone_natural">自然</button>
-                    <button type="button" data-tone="vivid" data-i18n="disp.tone_vivid">鲜艳</button>
-                    <button type="button" data-tone="crisp" data-i18n="disp.tone_crisp">文档</button>
+                    <button type="button" class="on" data-tone="natural" data-i18n="disp.tone_natural">Natural</button>
+                    <button type="button" data-tone="vivid" data-i18n="disp.tone_vivid">Vivid</button>
+                    <button type="button" data-tone="crisp" data-i18n="disp.tone_crisp">Crisp</button>
                   </div>
                 </div>
-                <div class="row" id="rowColor"><label data-i18n="ed.color">颜色</label>
+                <div class="row" id="rowColor"><label data-i18n="ed.color">Color</label>
                   <select class="ghost grow" id="layerColor">
-                    <option value="black" data-i18n="color.black">黑</option>
-                    <option value="white" data-i18n="color.white">白</option>
-                    <option value="red" data-i18n="color.red">红</option>
-                    <option value="yellow" data-i18n="color.yellow">黄</option>
-                    <option value="blue" data-i18n="color.blue">蓝</option>
-                    <option value="green" data-i18n="color.green">绿</option>
+                    <option value="black" data-i18n="color.black">Black</option>
+                    <option value="white" data-i18n="color.white">White</option>
+                    <option value="red" data-i18n="color.red">Red</option>
+                    <option value="yellow" data-i18n="color.yellow">Yellow</option>
+                    <option value="blue" data-i18n="color.blue">Blue</option>
+                    <option value="green" data-i18n="color.green">Green</option>
                   </select>
                 </div>
                 <div class="slider-row">
@@ -1467,7 +1483,7 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
                   <span class="val" id="layerYVal">200</span>
                 </div>
                 <div class="slider-row" id="rowSize">
-                  <label id="layerSizeLabel" data-i18n="ed.fontsize">字号</label>
+                  <label id="layerSizeLabel" data-i18n="ed.fontsize">Scale</label>
                   <div class="slider-wrap"><input type="range" id="layerSize" min="12" max="200" step="1" value="42"></div>
                   <span class="val" id="layerSizeVal">42</span>
                 </div>
@@ -1479,26 +1495,26 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
         <!-- Markdown -->
         <div class="mode-view md-mode" id="mode-md" hidden>
           <div class="md-editor">
-            <h2 class="card-title" style="padding:0 0 10px" data-i18n="md.write">编写 Markdown</h2>
+            <h2 class="card-title" style="padding:0 0 10px" data-i18n="md.write">Write Markdown</h2>
             <div class="md-colors" id="mdColors">
-              <div class="row"><label data-i18n="ed.bg">背景</label>
+              <div class="row"><label data-i18n="ed.bg">Background</label>
                 <select class="ghost grow" id="mdCanvasBg">
-                  <option value="white" data-i18n="color.white" selected>白</option>
-                  <option value="black" data-i18n="color.black">黑</option>
-                  <option value="red" data-i18n="color.red">红</option>
-                  <option value="yellow" data-i18n="color.yellow">黄</option>
-                  <option value="blue" data-i18n="color.blue">蓝</option>
-                  <option value="green" data-i18n="color.green">绿</option>
+                  <option value="white" data-i18n="color.white" selected>White</option>
+                  <option value="black" data-i18n="color.black">Black</option>
+                  <option value="red" data-i18n="color.red">Red</option>
+                  <option value="yellow" data-i18n="color.yellow">Yellow</option>
+                  <option value="blue" data-i18n="color.blue">Blue</option>
+                  <option value="green" data-i18n="color.green">Green</option>
                 </select>
               </div>
-              <div class="row"><label data-i18n="md.fg">文字</label>
+              <div class="row"><label data-i18n="md.fg">Text</label>
                 <select class="ghost grow" id="mdTextColor">
-                  <option value="black" data-i18n="color.black" selected>黑</option>
-                  <option value="white" data-i18n="color.white">白</option>
-                  <option value="red" data-i18n="color.red">红</option>
-                  <option value="yellow" data-i18n="color.yellow">黄</option>
-                  <option value="blue" data-i18n="color.blue">蓝</option>
-                  <option value="green" data-i18n="color.green">绿</option>
+                  <option value="black" data-i18n="color.black" selected>Black</option>
+                  <option value="white" data-i18n="color.white">White</option>
+                  <option value="red" data-i18n="color.red">Red</option>
+                  <option value="yellow" data-i18n="color.yellow">Yellow</option>
+                  <option value="blue" data-i18n="color.blue">Blue</option>
+                  <option value="green" data-i18n="color.green">Green</option>
                 </select>
               </div>
             </div>
@@ -1509,15 +1525,15 @@ Edge e-paper · 1600×1200
 - Wi‑Fi / MQTT setup
 - 6-color display
 </textarea>
-            <p class="hint" style="padding:8px 0 0" data-i18n="md.emoji_note">墨水屏字库不含彩色表情，已自动替换为文字符号</p>
+            <p class="hint" style="padding:8px 0 0" data-i18n="md.emoji_note">Panel font has no color emoji; symbols are replaced with ASCII</p>
             <div class="actions" style="padding:12px 0 0">
-              <button class="btn" type="button" id="btnMdOpen" data-i18n="md.open">打开文件</button>
-              <button class="btn" type="button" id="btnMdPaste" data-i18n="md.paste">粘贴</button>
-              <button class="btn solid" type="button" id="btnMdApply" data-i18n="md.apply">生成预览</button>
+              <button class="btn" type="button" id="btnMdOpen" data-i18n="md.open">Open file</button>
+              <button class="btn" type="button" id="btnMdPaste" data-i18n="md.paste">Paste</button>
+              <button class="btn solid" type="button" id="btnMdApply" data-i18n="md.apply">Generate preview</button>
             </div>
           </div>
           <div class="stage">
-            <div class="stage-meta"><b data-i18n="disp.layout_preview">布局预览</b><span id="mdStageHint">Markdown → 画布映射</span></div>
+            <div class="stage-meta"><b data-i18n="disp.layout_preview">Layout preview</b><span id="mdStageHint">Markdown → canvas · E‑ink 6</span></div>
             <div class="bezel">
               <div class="epd-frame">
                 <canvas id="mdPv" width="800" height="600"></canvas>
@@ -1536,25 +1552,25 @@ Edge e-paper · 1600×1200
     <section class="page" id="page-system" hidden>
       <div class="sys-stack">
         <div class="sys-block">
-          <h2 class="card-title" data-i18n="sys.sec_prefs">偏好</h2>
-          <div class="row"><label style="min-width:88px" data-i18n="sys.lang">语言</label>
+          <h2 class="card-title" data-i18n="sys.sec_prefs">Preferences</h2>
+          <div class="row"><label style="min-width:88px" data-i18n="sys.lang">Language</label>
             <div class="grow sys-lang-wrap">
               <div class="sys-lang" id="langSegSys">
-                <button type="button" data-lang="zh">中文</button>
                 <button type="button" data-lang="en" class="on">English</button>
+                <button type="button" data-lang="zh">中文</button>
               </div>
             </div>
           </div>
           <div class="row">
             <div class="lab-tip">
-              <label data-i18n="sys.img_qual">URL 图片</label>
-              <button type="button" class="tip" data-tip="sys.img_qual_hint" aria-label="说明"></button>
+              <label data-i18n="sys.img_qual">URL image</label>
+              <button type="button" class="tip" data-tip="sys.img_qual_hint" aria-label="Details"></button>
             </div>
             <div class="grow">
               <div class="sys-lang-wrap">
                 <div class="sys-lang" id="imgQualSeg">
-                  <button type="button" data-qual="quality" class="on" data-i18n="sys.img_qual_quality">效果优先</button>
-                  <button type="button" data-qual="speed" data-i18n="sys.img_qual_speed">速度优先</button>
+                  <button type="button" data-qual="quality" class="on" data-i18n="sys.img_qual_quality">Quality</button>
+                  <button type="button" data-qual="speed" data-i18n="sys.img_qual_speed">Speed</button>
                 </div>
               </div>
             </div>
@@ -1562,71 +1578,97 @@ Edge e-paper · 1600×1200
         </div>
 
         <div class="sys-block">
-          <h2 class="card-title" data-i18n="sys.sec_info">设备信息</h2>
+          <h2 class="card-title" data-i18n="sys.sec_info">Device info</h2>
           <div class="row"><label style="min-width:88px">MAC</label><span class="grow meta-val">—</span></div>
           <div class="row"><label style="min-width:88px" data-i18n="ov.sn">SN</label><span class="grow meta-val" id="sysSnVal">—</span></div>
-          <div class="row"><label style="min-width:88px" data-i18n="ov.fw">固件</label><span class="grow meta-val">0.1.0-dev</span></div>
-          <div class="row"><label style="min-width:88px" data-i18n="ov.part">分区</label><span class="grow meta-val">ota_0</span></div>
-          <div class="row"><label style="min-width:88px" data-i18n="sys.source">源码</label><a class="grow meta-val" href="https://github.com/camthink-ai/EK410" target="_blank" rel="noopener">github.com/camthink-ai/EK410</a></div>
+          <div class="row"><label style="min-width:88px" data-i18n="ov.fw">Firmware</label><span class="grow meta-val">0.1.0-dev</span></div>
+          <div class="row"><label style="min-width:88px" data-i18n="ov.part">Partition</label><span class="grow meta-val">ota_0</span></div>
+          <div class="row"><label style="min-width:88px" data-i18n="sys.source">Source</label><a class="grow meta-val" href="https://github.com/camthink-ai/EK410" target="_blank" rel="noopener">github.com/camthink-ai/EK410</a></div>
         </div>
 
         <div class="sys-block">
-          <h2 class="card-title with-tip"><span data-i18n="sys.sec_log">事件日志</span><button type="button" class="tip" data-tip="sys.log_hint" aria-label="说明"></button></h2>
-          <div class="row"><label style="min-width:88px" data-i18n="sys.log_size">大小</label><span class="grow meta-val" id="evtLogMeta">—</span></div>
+          <h2 class="card-title with-tip"><span data-i18n="sys.sec_log">Event log</span><button type="button" class="tip" data-tip="sys.log_hint" aria-label="Details"></button></h2>
+          <div class="row"><label style="min-width:88px" data-i18n="sys.log_size">Size</label><span class="grow meta-val" id="evtLogMeta">—</span></div>
           <div class="actions" style="padding:4px 18px 12px">
-            <button class="btn solid" type="button" id="btnLogDl" data-i18n="sys.log_dl">下载日志</button>
-            <button class="btn" type="button" id="btnLogClear" data-i18n="sys.log_clear">清空</button>
+            <button class="btn solid" type="button" id="btnLogDl" data-i18n="sys.log_dl">Download log</button>
+            <button class="btn" type="button" id="btnLogClear" data-i18n="sys.log_clear">Clear</button>
+          </div>
+        </div>
+
+        <div class="sys-block sys-block--wide">
+          <h2 class="card-title with-tip"><span data-i18n="sys.sec_security">Security</span><button type="button" class="tip" data-tip="sys.lan_http_hint" aria-label="Details"></button></h2>
+          <div class="row">
+            <div class="lab-tip">
+              <label data-i18n="sys.lan_http">LAN HTTP</label>
+              <button type="button" class="tip" data-tip="sys.lan_http_hint" aria-label="Details"></button>
+            </div>
+            <div class="grow">
+              <div class="sys-lang-wrap">
+                <div class="sys-lang" id="lanHttpSeg">
+                  <button type="button" data-lan="1" class="on" data-i18n="sys.lan_http_on">On</button>
+                  <button type="button" data-lan="0" data-i18n="sys.lan_http_off">Off</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="row"><label style="min-width:88px" data-i18n="auth.user">Username</label><input class="ghost grow" id="secUser" maxlength="32" autocomplete="username"></div>
+          <div class="row"><label style="min-width:88px" data-i18n="sys.cur_pass">Current password</label><input class="ghost grow" id="secCurPass" type="password" maxlength="64" autocomplete="current-password"></div>
+          <div class="row"><label style="min-width:88px" data-i18n="sys.new_pass">New password</label><input class="ghost grow" id="secNewPass" type="password" maxlength="64" data-i18n-placeholder="auth.pass_ph" autocomplete="new-password"></div>
+          <div class="row"><label style="min-width:88px" data-i18n="auth.pass2">Confirm password</label><input class="ghost grow" id="secNewPass2" type="password" maxlength="64" autocomplete="new-password"></div>
+          <div class="actions">
+            <button class="btn solid" type="button" id="btnAuthSave" data-i18n="sys.auth_save">Update credentials</button>
+            <button class="btn" type="button" id="btnLogout" data-i18n="sys.logout">Sign out</button>
           </div>
         </div>
 
         <div class="sys-block sys-block--danger">
-          <h2 class="card-title" data-i18n="sys.sec_danger">危险操作</h2>
-          <div class="row"><button class="btn" type="button" style="border:0;width:100%;justify-content:flex-start;padding:0;height:48px;background:transparent" id="btnReboot" data-i18n="sys.reboot">重启设备</button></div>
-          <div class="row"><button class="btn danger" type="button" style="border:0;width:100%;justify-content:flex-start;padding:0;height:48px;background:transparent" id="btnFactory" data-i18n="sys.factory">恢复出厂</button></div>
+          <h2 class="card-title" data-i18n="sys.sec_danger">Danger zone</h2>
+          <div class="row"><button class="btn" type="button" style="border:0;width:100%;justify-content:flex-start;padding:0;height:48px;background:transparent" id="btnReboot" data-i18n="sys.reboot">Reboot</button></div>
+          <div class="row"><button class="btn danger" type="button" style="border:0;width:100%;justify-content:flex-start;padding:0;height:48px;background:transparent" id="btnFactory" data-i18n="sys.factory">Factory reset</button></div>
         </div>
 
         <div class="sys-block sys-block--wide">
-          <h2 class="card-title" data-i18n="sys.work_mode">工作模式</h2>
+          <h2 class="card-title" data-i18n="sys.work_mode">Work mode</h2>
           <div class="mode-cards" id="workModeCards">
             <button type="button" class="mode-card on" data-mode="always">
-              <b data-i18n="sys.mode_always">常开</b>
-              <span data-i18n="sys.mode_always_desc">Wi‑Fi / MQTT 保持在线；墨水屏静态保持最后一帧，随时可推送更新。</span>
+              <b data-i18n="sys.mode_always">Always on</b>
+              <span data-i18n="sys.mode_always_desc">Wi‑Fi / MQTT stay online. The e‑ink panel holds the last frame and accepts pushes anytime.</span>
             </button>
             <button type="button" class="mode-card" data-mode="cycle">
-              <b data-i18n="sys.mode_cycle">定时刷新</b>
-              <span data-i18n="sys.mode_cycle_desc">醒来后在线一段时间（可设窗口、拉唤醒图 / 收指令），然后深度睡眠 N 分钟。适合看板轮播。</span>
+              <b data-i18n="sys.mode_cycle">Timed refresh</b>
+              <span data-i18n="sys.mode_cycle_desc">Stay online for a configurable window after wake (optional wake image / commands), then deep sleep for N minutes. Good for dashboards.</span>
             </button>
             <button type="button" class="mode-card" data-mode="hibernate">
-              <b data-i18n="sys.mode_hibernate">休眠</b>
-              <span data-i18n="sys.mode_hibernate_desc">保存后立刻深睡直至短按 MAIN 唤醒；画面保留。适合电池「关机」。</span>
+              <b data-i18n="sys.mode_hibernate">Hibernate</b>
+              <span data-i18n="sys.mode_hibernate_desc">On save, deep-sleep until a short MAIN press. Panel art is kept. Battery “power off”.</span>
             </button>
           </div>
           <div class="sys-sleep-fields" id="sleepFields" hidden>
-            <div class="row"><label style="min-width:88px" data-i18n="sys.wake_sec">在线窗（秒）</label><input class="ghost grow" id="pwrWakeSec" type="number" min="30" max="600" value="120"></div>
-            <div class="row"><label style="min-width:88px" data-i18n="sys.sleep_min">周期（分）</label><input class="ghost grow" id="pwrSleep" type="number" min="1" value="60"></div>
-            <div class="row"><div class="lab-tip"><label data-i18n="sys.wake">唤醒图</label><button type="button" class="tip" data-tip="sys.wake_hint" aria-label="说明"></button></div><input class="ghost grow" id="pwrWake" placeholder="http(s)://…/frame.bin" style="text-align:left"></div>
+            <div class="row"><label style="min-width:88px" data-i18n="sys.wake_sec">Online window (s)</label><input class="ghost grow" id="pwrWakeSec" type="number" min="30" max="600" value="120"></div>
+            <div class="row"><label style="min-width:88px" data-i18n="sys.sleep_min">Period (min)</label><input class="ghost grow" id="pwrSleep" type="number" min="1" value="60"></div>
+            <div class="row"><div class="lab-tip"><label data-i18n="sys.wake">Wake image</label><button type="button" class="tip" data-tip="sys.wake_hint" aria-label="Details"></button></div><input class="ghost grow" id="pwrWake" placeholder="http(s)://…/frame.bin" style="text-align:left"></div>
           </div>
           <div class="actions" style="padding:4px 18px 12px">
-            <button class="btn solid" type="button" id="btnPwrSave" data-i18n="sys.pwr_save">保存工作模式</button>
-            <button class="btn" type="button" id="btnSleepNow" data-i18n="sys.sleep_now">立即休眠</button>
+            <button class="btn solid" type="button" id="btnPwrSave" data-i18n="sys.pwr_save">Save work mode</button>
+            <button class="btn" type="button" id="btnSleepNow" data-i18n="sys.sleep_now">Sleep now</button>
           </div>
         </div>
 
         <div class="sys-block sys-block--wide">
-          <h2 class="card-title with-tip"><span data-i18n="sys.sec_update">名称与升级</span><button type="button" class="tip" data-tip="sys.ota_hint" aria-label="说明"></button></h2>
-          <div class="row"><label style="min-width:88px" data-i18n="sys.name">设备名</label><input class="ghost grow" id="devName" value="EK410" maxlength="32"></div>
-          <div class="row"><label style="min-width:88px" data-i18n="sys.ota_file">固件文件</label>
+          <h2 class="card-title with-tip"><span data-i18n="sys.sec_update">Name &amp; update</span><button type="button" class="tip" data-tip="sys.ota_hint" aria-label="Details"></button></h2>
+          <div class="row"><label style="min-width:88px" data-i18n="sys.name">Device name</label><input class="ghost grow" id="devName" value="EK410" maxlength="32"></div>
+          <div class="row"><label style="min-width:88px" data-i18n="sys.ota_file">Firmware file</label>
             <input class="ghost grow" id="otaFile" type="file" accept=".bin,application/octet-stream" style="text-align:left;padding:10px 0">
           </div>
           <div class="row" id="otaProgressRow" hidden>
-            <label style="min-width:88px" data-i18n="sys.ota_progress">进度</label>
+            <label style="min-width:88px" data-i18n="sys.ota_progress">Progress</label>
             <span class="grow meta-val" id="otaProgress">0%</span>
           </div>
           <div class="row"><label style="min-width:88px">OTA URL</label><input class="ghost grow" id="otaUrl" placeholder="https://" style="text-align:left"></div>
           <div class="actions">
-            <button class="btn" type="button" id="btnSysSave" data-i18n="common.save">保存</button>
-            <button class="btn solid" type="button" id="btnOtaUpload" data-i18n="sys.ota_upload">上传升级</button>
-            <button class="btn" type="button" id="btnOta" data-i18n="sys.ota_url">URL 升级</button>
+            <button class="btn" type="button" id="btnSysSave" data-i18n="common.save">Save</button>
+            <button class="btn solid" type="button" id="btnOtaUpload" data-i18n="sys.ota_upload">Upload update</button>
+            <button class="btn" type="button" id="btnOta" data-i18n="sys.ota_url">URL update</button>
           </div>
         </div>
       </div>
@@ -1635,11 +1677,44 @@ Edge e-paper · 1600×1200
 </div>
 
 <nav class="dock" id="dock">
-  <button type="button" class="on" data-page="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="7" height="7" rx="1.2"/><rect x="13" y="4" width="7" height="7" rx="1.2"/><rect x="4" y="13" width="7" height="7" rx="1.2"/><rect x="13" y="13" width="7" height="7" rx="1.2"/></svg><span data-i18n="nav.overview">概览</span></button>
-  <button type="button" data-page="network"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 12.5a10 10 0 0 1 14 0"/><path d="M8.2 15.6a6 6 0 0 1 7.6 0"/><circle cx="12" cy="18.6" r="1.1" fill="currentColor" stroke="none"/></svg><span data-i18n="nav.network">网络</span></button>
-  <button type="button" data-page="display"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="3.5" width="14" height="17" rx="1.6"/><path d="M9 8h6M9 12h6M9 16h4" stroke-linecap="round"/></svg><span data-i18n="nav.display">显示</span></button>
-  <button type="button" data-page="system"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3V20.5M3.5 12h2.2M18.3 12H20.5"/></svg><span data-i18n="nav.system">系统</span></button>
+  <button type="button" class="on" data-page="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="7" height="7" rx="1.2"/><rect x="13" y="4" width="7" height="7" rx="1.2"/><rect x="4" y="13" width="7" height="7" rx="1.2"/><rect x="13" y="13" width="7" height="7" rx="1.2"/></svg><span data-i18n="nav.overview">Overview</span></button>
+  <button type="button" data-page="network"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 12.5a10 10 0 0 1 14 0"/><path d="M8.2 15.6a6 6 0 0 1 7.6 0"/><circle cx="12" cy="18.6" r="1.1" fill="currentColor" stroke="none"/></svg><span data-i18n="nav.network">Network</span></button>
+  <button type="button" data-page="display"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="3.5" width="14" height="17" rx="1.6"/><path d="M9 8h6M9 12h6M9 16h4" stroke-linecap="round"/></svg><span data-i18n="nav.display">Display</span></button>
+  <button type="button" data-page="system"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3V20.5M3.5 12h2.2M18.3 12H20.5"/></svg><span data-i18n="nav.system">System</span></button>
 </nav>
+
+<div class="auth-gate" id="authGate">
+  <div class="auth-card">
+    <div class="auth-head">
+      <div class="auth-brand">EK410</div>
+      <div class="sys-lang" id="langSegAuth">
+        <button type="button" data-lang="en" class="on">English</button>
+        <button type="button" data-lang="zh">中文</button>
+      </div>
+    </div>
+    <div id="authGateChecking">
+      <p class="auth-desc" style="margin:0" data-i18n="auth.checking">Checking access…</p>
+    </div>
+    <div id="authGateNotice" hidden>
+      <h2 id="authNoticeTitle" data-i18n="auth.sta_title">Setup required on SoftAP</h2>
+      <p class="auth-desc" id="authNoticeDesc" data-i18n="auth.sta_desc">Admin credentials are not set yet. Hold MAIN for 2.5 s to open SoftAP and complete initial setup at http://192.168.4.1.</p>
+      <div class="actions" style="padding:4px 0 0">
+        <button class="btn solid" type="button" id="btnAuthRetry" data-i18n="auth.retry">Retry</button>
+      </div>
+    </div>
+    <form id="authGateForm" hidden onsubmit="return false">
+      <h2 id="authFormTitle" data-i18n="auth.login_title">Sign in to EK410</h2>
+      <p class="auth-desc" id="authFormDesc" data-i18n="auth.login_desc">Enter the admin username and password to continue.</p>
+      <div class="row"><label style="min-width:88px" data-i18n="auth.user">Username</label><input class="ghost grow" id="authUser" value="admin" maxlength="32" autocomplete="username"></div>
+      <div class="row"><label style="min-width:88px" data-i18n="auth.pass">Password</label><input class="ghost grow" id="authPass" type="password" maxlength="64" autocomplete="current-password"></div>
+      <div class="row" id="authPass2Row" hidden><label style="min-width:88px" data-i18n="auth.pass2">Confirm password</label><input class="ghost grow" id="authPass2" type="password" maxlength="64" autocomplete="new-password"></div>
+      <div class="auth-err" id="authErr" hidden></div>
+      <div class="actions" style="padding:14px 0 0">
+        <button class="btn solid" type="submit" id="btnAuthSubmit" data-i18n="auth.login_btn">Sign in</button>
+      </div>
+    </form>
+  </div>
+</div>
 
 <div class="mask" id="dlg" hidden>
   <div class="dlg">
@@ -1663,9 +1738,9 @@ Edge e-paper · 1600×1200
 <div class="mqtt-busy" id="mqttBusy" aria-live="polite" aria-busy="true">
   <div class="mqtt-busy-card">
     <div class="mqtt-busy-spin" aria-hidden="true"></div>
-    <b id="mqttBusyTitle">正在测试 MQTT…</b>
-    <p id="mqttBusySub">请稍候，热点网页可能短暂无响应。</p>
-    <p class="hint-line" id="mqttBusyHint">此期间无法刷图 / 上传，完成后请重试。</p>
+    <b id="mqttBusyTitle">Connecting MQTT…</b>
+    <p id="mqttBusySub">Please wait — SoftAP page may pause briefly.</p>
+    <p class="hint-line" id="mqttBusyHint">Display push / upload unavailable until this finishes.</p>
   </div>
 </div>
 
@@ -1740,7 +1815,10 @@ zh:{
   "toast.md_updated":"已更新布局预览","toast.md_open":"选择 .md 文件","toast.md_paste":"已粘贴示例",
   "toast.md_trunc":"内容过长，末尾已截断（可缩短或减小字号）",
   "md.emoji_note":"墨水屏字库不含彩色表情，已自动替换为文字符号",
-  "toast.push":"刷到屏幕","toast.quant_push":"量化后刷屏","img.demo_title":"示例图 · 上传后替换","img.demo_sub":"切换「墨水六色」查看量化效果"
+  "toast.push":"刷到屏幕","toast.quant_push":"量化后刷屏","img.demo_title":"示例图 · 上传后替换","img.demo_sub":"切换「墨水六色」查看量化效果",
+  "auth.checking":"正在检查访问状态…","auth.setup_title":"初始化管理员账号","auth.setup_desc":"首次使用请设置本地控制台的用户名与密码（至少 8 位）。忘记密码可通过长按 MAIN+PAGE 6 秒恢复出厂清除。","auth.sta_title":"需要通过热点初始化密码","auth.sta_desc":"设备尚未设置管理员密码。为保证局域网安全，请长按设备 MAIN 键 2.5 秒开启 SoftAP 热点并访问 http://192.168.4.1 完成初始化。","auth.disabled_title":"局域网 HTTP 已禁用","auth.disabled_desc":"该设备已关闭局域网 Web 访问，请长按设备 MAIN 键 2.5 秒进入 SoftAP 热点管理。","auth.login_title":"登录 EK410 控制台","auth.login_desc":"请输入管理员用户名和密码以继续。","auth.user":"用户名","auth.pass":"密码","auth.pass2":"确认密码","auth.pass_ph":"至少 8 位字符","auth.setup_btn":"保存并进入","auth.login_btn":"登录","auth.retry":"重新检测","auth.err_user":"用户名需 1–32 位可打印字符（不含空格和冒号）","auth.err_pass_len":"密码需 8–64 位可打印字符","auth.err_pass_match":"两次输入的密码不一致","auth.err_cur":"请填写当前密码","auth.err_bad_creds":"用户名或密码错误","auth.err_rate":"失败次数过多，请 10 秒后再试",
+  "sys.sec_security":"安全","sys.lan_http":"局域网 HTTP","sys.lan_http_hint":"开启后可通过局域网 IP 访问网页和接口；关闭后仅物理按 MAIN 键开启 SoftAP 时开放 HTTP，不影响 MQTT。","sys.lan_http_on":"开启","sys.lan_http_off":"关闭","sys.lan_http_confirm":"关闭后当前局域网网页将断开，之后需长按 MAIN 键进 SoftAP 或通过 MQTT 重新开启。确认关闭？","sys.cur_pass":"当前密码","sys.new_pass":"新密码","sys.auth_save":"更新账号密码","sys.logout":"退出登录",
+  "toast.auth_saved":"账号密码已更新","toast.lan_http_on":"已开启局域网 HTTP","toast.lan_http_off_lan":"已关闭局域网 HTTP，页面即将断开","toast.lan_http_off_ap":"已保存：关闭 SoftAP 后局域网 HTTP 将停止"
 },
 en:{
   "preview.tag":"Display preview · 6-color / layout","preview.phone":"Phone","preview.tablet":"Tablet","preview.desktop":"Desktop",
@@ -1809,14 +1887,17 @@ en:{
   "toast.md_updated":"Layout preview updated","toast.md_open":"Choose a .md file","toast.md_paste":"Sample pasted",
   "toast.md_trunc":"Content truncated to fit the panel — shorten text or use a smaller scale",
   "md.emoji_note":"Panel font has no color emoji; symbols are replaced with ASCII",
-  "toast.push":"Push to screen","toast.quant_push":"Quantize & push","img.demo_title":"Sample · replace by upload","img.demo_sub":"Switch to E‑ink 6 to see quantization"
+  "toast.push":"Push to screen","toast.quant_push":"Quantize & push","img.demo_title":"Sample · replace by upload","img.demo_sub":"Switch to E‑ink 6 to see quantization",
+  "auth.checking":"Checking access…","auth.setup_title":"Initialize admin account","auth.setup_desc":"First-time setup: create a username and password (min 8 chars) for the local web console. Factory reset (hold MAIN+PAGE 6 s) clears it if forgotten.","auth.sta_title":"Setup required on SoftAP","auth.sta_desc":"Admin credentials are not set yet. Hold MAIN for 2.5 s to open SoftAP and complete initial setup at http://192.168.4.1.","auth.disabled_title":"LAN HTTP disabled","auth.disabled_desc":"LAN HTTP access is disabled on this unit. Hold MAIN for 2.5 s to manage it over SoftAP.","auth.login_title":"Sign in to EK410","auth.login_desc":"Enter the admin username and password to continue.","auth.user":"Username","auth.pass":"Password","auth.pass2":"Confirm password","auth.pass_ph":"At least 8 characters","auth.setup_btn":"Save & continue","auth.login_btn":"Sign in","auth.retry":"Retry","auth.err_user":"Username must be 1–32 printable chars (no space or ':')","auth.err_pass_len":"Password must be 8–64 printable chars","auth.err_pass_match":"Passwords do not match","auth.err_cur":"Enter current password","auth.err_bad_creds":"Invalid username or password","auth.err_rate":"Too many attempts — retry in 10 s",
+  "sys.sec_security":"Security","sys.lan_http":"LAN HTTP","sys.lan_http_hint":"Allow web & HTTP API on LAN IP. When off, HTTP is only served on physical SoftAP; MQTT is unaffected.","sys.lan_http_on":"On","sys.lan_http_off":"Off","sys.lan_http_confirm":"Turning off LAN HTTP will disconnect this LAN session. Re-enable via SoftAP (hold MAIN) or MQTT. Continue?","sys.cur_pass":"Current password","sys.new_pass":"New password","sys.auth_save":"Update credentials","sys.logout":"Sign out",
+  "toast.auth_saved":"Credentials updated","toast.lan_http_on":"LAN HTTP enabled","toast.lan_http_off_lan":"LAN HTTP disabled — disconnecting","toast.lan_http_off_ap":"Saved: LAN HTTP will stay off after SoftAP closes"
 }
 };
 /* Default English; missing keys fall back en → zh so UI never flips to Chinese by accident. */
 /* Site data can be blocked (private mode / policy): an unguarded localStorage
  * access throws here at top level and would leave the whole page unbound. */
 const lsStore=(()=>{ try{ localStorage.setItem('__ek410_probe','1'); localStorage.removeItem('__ek410_probe'); return localStorage; }catch(_){ return null; } })();
-let lang = (lsStore&&lsStore.getItem('ek410_lang')) || 'en';
+let lang = (lsStore && lsStore.getItem('ek410_lang') === 'zh') ? 'zh' : 'en';
 const t = (key, ...args) => {
   let s = (I18N[lang] && I18N[lang][key]) || I18N.en[key] || I18N.zh[key] || key;
   args.forEach((a, i) => { s = s.split('{' + i + '}').join(a); });
@@ -1844,9 +1925,10 @@ function applyI18n(){
   document.querySelectorAll('[data-i18n-title]').forEach(el => {
     el.title = t(el.getAttribute('data-i18n-title'));
   });
-  document.querySelectorAll('#langSegPreview [data-lang], #langSegSys [data-lang]').forEach(b => {
+  document.querySelectorAll('#langSegPreview [data-lang], #langSegSys [data-lang], #langSegAuth [data-lang]').forEach(b => {
     b.classList.toggle('on', b.dataset.lang === lang);
   });
+  if (typeof renderAuthGateText === 'function') renderAuthGateText();
   const md = $('mdText');
   if (md && !md.dataset.dirty) md.value = t('md.sample');
   if (typeof setWifiPassRequired === 'function' && typeof wifiSecure !== 'undefined') setWifiPassRequired(wifiSecure);
@@ -1881,6 +1963,7 @@ function go(name){
   }
   if(name==='system' && typeof loadEventLogMeta==='function') loadEventLogMeta();
   if(name==='system' && typeof loadPower==='function') loadPower();
+  if(name==='system' && typeof loadSecurity==='function') loadSecurity();
 }
 document.querySelectorAll('#dock button, #railNav button').forEach(b=>b.addEventListener('click',()=>go(b.dataset.page)));
 
@@ -2208,20 +2291,17 @@ const EINK_HEX=EINK.map(([r,g,b])=>'#'+[r,g,b].map(v=>v.toString(16).padStart(2,
 const E6_SWATCH={black:'#090e17',white:'#fff',red:'#ef4444',yellow:'#facc15',blue:'#2563eb',green:'#16a34a'};
 
 /**
- * Map text to glyphs the panel can draw (ASCII 8x16 + GB2312 16x16).
- * Emoji / non-BMP / fancy symbols → ASCII stand-ins so preview matches the panel.
+ * Map text to glyphs the panel can draw (Inter Latin + GB2312 16x16).
+ * Emoji / non-BMP / unsupported symbols → ASCII stand-ins so preview matches the panel.
  */
 function normalizePanelText(s){
   let t=String(s||'')
-    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g,'-')
-    .replace(/[\u2018\u2019\u201A\u2032]/g,"'")
-    .replace(/[\u201C\u201D\u201E\u2033]/g,'"')
-    .replace(/[\u2022\u00B7\u2023\u2043\u30FB]/g,'*')
-    .replace(/\u2026/g,'...')
-    .replace(/[\u00A0\u3000]/g,' ')
-    .replace(/[\u00D7\u2715\u2716]/g,'x')
-    .replace(/\u00F7/g,'/')
-    .replace(/\u2190/g,'<').replace(/\u2192/g,'>').replace(/\u2191/g,'^').replace(/\u2193/g,'v')
+    .replace(/[\u2010-\u2012\u2015\u2212\uFE58\uFE63\uFF0D]/g,'-')
+    .replace(/[\u201A\u2032]/g,"'")
+    .replace(/[\u201E\u2033]/g,'"')
+    .replace(/[\u2023\u2043\u30FB]/g,'\u2022')
+    .replace(/\u3000/g,' ')
+    .replace(/[\u2715\u2716]/g,'\u00D7')
     .replace(/[\uFF01-\uFF5E]/g,ch=>String.fromCharCode(ch.charCodeAt(0)-0xFEE0));
   /* Drop emoji modifiers (VS16, ZWJ, skin tones) before mapping the base. */
   t=t.replace(/[\uFE0E\uFE0F]/g,'').replace(/\u200D/g,'').replace(/[\u{1F3FB}-\u{1F3FF}]/gu,'');
@@ -2279,7 +2359,11 @@ const MD_MIN_BODY=2, MD_ABS_MIN=1, MD_MAX_BODY=4;
 const MD_MIN_COL_CHARS=28;
 function mdCharW(ch, scale){
   const cp=ch.codePointAt(0)||0;
-  return (cp<0x80 ? 8 : 16) * scale;
+  const isLatin=(cp<0x80) || (cp>=0xA0&&cp<=0xFF) ||
+    cp===0x2013 || cp===0x2014 || (cp>=0x2018&&cp<=0x201D) ||
+    cp===0x2022 || cp===0x2026 || cp===0x20AC || cp===0x2122 ||
+    (cp>=0x2190&&cp<=0x2193);
+  return (isLatin ? 9 : 16) * scale;
 }
 function mdStrW(s, scale){
   let w=0;
@@ -2961,7 +3045,7 @@ document.querySelectorAll('#colorSeg button').forEach(b=>{
 });
 
 function layerInk(color,eink){
-  const map={black:0,white:1,red:2,yellow:3,blue:4,green:5};
+  const map={black:0,white:1,yellow:2,red:3,blue:4,green:5};
   const i=map[color];
   if(eink && i!=null) return EINK_HEX[i];
   return E6_SWATCH[color]||'#090e17';
@@ -2992,7 +3076,7 @@ function layerTextWidth(el){
     _textMeasureCtx=document.createElement('canvas').getContext('2d');
   }
   const ctx=_textMeasureCtx;
-  ctx.font=`600 ${px}px ui-monospace,SFMono-Regular,Menlo,"PingFang SC",monospace`;
+  ctx.font=`500 ${px}px "Inter",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif`;
   const measured=Math.ceil(ctx.measureText(text).width);
   /* Cell estimate as floor so short CJK lines stay clickable. */
   let cells=0;
@@ -3211,8 +3295,8 @@ function drawEditorScene(ctx,w,h,eink){
       const px=Math.max(8, Math.round(16*scale*sy));
       ctx.fillStyle=ink;
       ctx.textBaseline='alphabetic';
-      /* Monospace tracks 8×16 cell font used on panel. */
-      ctx.font=`600 ${px}px ui-monospace,SFMono-Regular,Menlo,"PingFang SC",monospace`;
+      /* Proportional Inter Medium tracks the panel Latin font. */
+      ctx.font=`500 ${px}px "Inter",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif`;
       ctx.fillText(el.dataset.content||'', x, y);
     }
   });
@@ -4088,7 +4172,8 @@ async function fetchLastFrameBytes(){
       const to=setTimeout(()=>ctrl.abort(), 45000);
       _lfActiveCtrl=ctrl;
       try{
-        const res=await fetch('/api/v1/display/lastFrame?_='+Date.now(),{signal:ctrl.signal,cache:'no-store'});
+        const res=await fetch('/api/v1/display/lastFrame?_='+Date.now(),{signal:ctrl.signal,headers:authHeaders(),cache:'no-store'});
+        if(res.status===401||res.status===403){ onAuthRejected(res.status); throw new Error('auth'); }
         const ct=(res.headers.get('content-type')||'').toLowerCase();
         if(res.status===503 || (ct.includes('json') && res.status>=400)){
           lastErr=new Error('last frame busy');
@@ -4276,9 +4361,10 @@ function loadUrlIntoPreview(url){
     if(gen!==_urlProxyGen) return; /* superseded by a newer request */
     const res=await fetch('/api/v1/display/proxyImage',{
       method:'POST',
-      headers:{'Content-Type':'application/json'},
+      headers:authHeaders({'Content-Type':'application/json'}),
       body:JSON.stringify({url:u})
     });
+    if(res.status===401){ onAuthRejected(res.status); throw new Error(t('auth.err_bad_creds')); }
     if(gen!==_urlProxyGen) return;
     const ct=(res.headers.get('content-type')||'').toLowerCase();
     if(!res.ok || ct.includes('application/json')){
@@ -4342,6 +4428,7 @@ function scheduleOverviewPanelRefresh(){
   /* Tab activation already calls loadOverviewPanel(); avoid background 960KB
    * downloads while #page-overview is hidden, and let meta seq:crc32 dedup. */
   const kick=()=>{
+    if(!appBooted || authGateMode) return;
     const page=$('page-overview');
     if(document.hidden || (page && page.hidden)) return;
     loadOverviewPanel(true, false);
@@ -4412,7 +4499,7 @@ if($('pwrSleep')) $('pwrSleep').addEventListener('input',()=>{ if(workMode==='cy
 if($('btnSysSave')) $('btnSysSave').onclick=()=>toast(t('toast.sys_saved'));
 setWorkMode('always');
 
-document.querySelectorAll('#langSegPreview [data-lang], #langSegSys [data-lang]').forEach(b=>{
+document.querySelectorAll('#langSegPreview [data-lang], #langSegSys [data-lang], #langSegAuth [data-lang]').forEach(b=>{
   b.addEventListener('click',()=>setLang(b.dataset.lang));
 });
 
@@ -4510,13 +4597,105 @@ syncGuideUI();
 })();
 
 
-/* ===== Device API bridge (production) ===== */
+/* ===== Auth state & Device API bridge (production) ===== */
+const ssStore=(()=>{ try{ sessionStorage.setItem('__ek410_ss','1'); sessionStorage.removeItem('__ek410_ss'); return sessionStorage; }catch(_){ return null; } })();
+let authHdr=(ssStore&&ssStore.getItem('ek410_auth_hdr'))||'';
+let authGateMode='';
+let appBooted=false;
+let _authCheckInFlight=false;
+function makeBasicHeader(user, pass){
+  const bytes=new TextEncoder().encode(String(user)+':'+String(pass));
+  let bin='';
+  for(let i=0;i<bytes.length;i++) bin+=String.fromCharCode(bytes[i]);
+  return 'Basic '+btoa(bin);
+}
+function setAuthHeader(hdr){
+  authHdr=hdr||'';
+  try{
+    if(ssStore){
+      if(authHdr) ssStore.setItem('ek410_auth_hdr', authHdr);
+      else ssStore.removeItem('ek410_auth_hdr');
+    }
+  }catch(_){}
+}
+function authHeaders(extra){
+  const h=Object.assign({}, extra||{});
+  if(authHdr) h['Authorization']=authHdr;
+  return h;
+}
+function validAuthUsername(u){
+  if(!u||u.length<1||u.length>32) return false;
+  for(let i=0;i<u.length;i++){
+    const c=u.charCodeAt(i);
+    if(c<0x21||c>0x7e||c===58) return false;
+  }
+  return true;
+}
+function validAuthPassword(p){
+  if(!p||p.length<8||p.length>64) return false;
+  for(let i=0;i<p.length;i++){
+    const c=p.charCodeAt(i);
+    if(c<0x20||c>0x7e) return false;
+  }
+  return true;
+}
+function renderAuthGateText(){
+  const mode=authGateMode;
+  if(!mode) return;
+  if(mode==='setup'){
+    if($('authFormTitle')) $('authFormTitle').textContent=t('auth.setup_title');
+    if($('authFormDesc')) $('authFormDesc').textContent=t('auth.setup_desc');
+    if($('btnAuthSubmit')) $('btnAuthSubmit').textContent=t('auth.setup_btn');
+    if($('authPass')) $('authPass').placeholder=t('auth.pass_ph');
+  }else if(mode==='login'){
+    if($('authFormTitle')) $('authFormTitle').textContent=t('auth.login_title');
+    if($('authFormDesc')) $('authFormDesc').textContent=t('auth.login_desc');
+    if($('btnAuthSubmit')) $('btnAuthSubmit').textContent=t('auth.login_btn');
+    if($('authPass')) $('authPass').placeholder='';
+  }else if(mode==='sta_setup'){
+    if($('authNoticeTitle')) $('authNoticeTitle').textContent=t('auth.sta_title');
+    if($('authNoticeDesc')) $('authNoticeDesc').textContent=t('auth.sta_desc');
+  }else if(mode==='lan_disabled'){
+    if($('authNoticeTitle')) $('authNoticeTitle').textContent=t('auth.disabled_title');
+    if($('authNoticeDesc')) $('authNoticeDesc').textContent=t('auth.disabled_desc');
+  }
+}
+function showAuthGate(mode, errText){
+  authGateMode=mode;
+  const g=$('authGate');
+  if(!g) return;
+  g.hidden=false;
+  if($('authGateChecking')) $('authGateChecking').hidden=(mode!=='checking');
+  if($('authGateNotice')) $('authGateNotice').hidden=(mode!=='sta_setup'&&mode!=='lan_disabled');
+  if($('authGateForm')) $('authGateForm').hidden=(mode!=='setup'&&mode!=='login');
+  if($('authPass2Row')) $('authPass2Row').hidden=(mode!=='setup');
+  if($('authPass')) $('authPass').autocomplete=(mode==='setup'?'new-password':'current-password');
+  const errEl=$('authErr');
+  if(errEl){
+    errEl.hidden=!errText;
+    errEl.textContent=errText||'';
+  }
+  renderAuthGateText();
+}
+function stopAppPollers(){
+  if(infoPollTimer){ clearInterval(infoPollTimer); infoPollTimer=0; }
+  if(typeof _ovPanelPollTimer!=='undefined'&&_ovPanelPollTimer){ clearInterval(_ovPanelPollTimer); _ovPanelPollTimer=0; }
+}
+function onAuthRejected(status){
+  if(status===401) setAuthHeader('');
+  stopAppPollers();
+  if(!_authCheckInFlight) checkAuthAndBoot();
+}
 async function api(method,u,body,extra){
-  const opt={method,headers:{},cache:'no-store'};
+  const opt={method,headers:authHeaders(),cache:'no-store'};
   if(extra&&extra.signal) opt.signal=extra.signal;
   if(body!==undefined){opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(body)}
   const r=await fetch(u,opt);
   let j=null; try{j=await r.json()}catch(e){}
+  if(r.status===401 || (r.status===403 && j && /auth setup|LAN HTTP/i.test(j.msg||''))){
+    onAuthRejected(r.status);
+    throw new Error((j&&j.msg)||('HTTP '+r.status));
+  }
   if(!r.ok) throw new Error((j&&j.msg)||('HTTP '+r.status));
   if(j&&typeof j.code==='number'&&j.code!==0) throw new Error(j.msg||'failed');
   return j;
@@ -4525,7 +4704,7 @@ const get=(u,extra)=>api('GET',u,undefined,extra);
 const post=(u,d,extra)=>api('POST',u,d===undefined?{}:d,extra);
 /** MQTT save only: require a parseable {code:0} body — truncated 200 ≠ saved. */
 async function postMqttSave(payload, extra){
-  const opt={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),cache:'no-store'};
+  const opt={method:'POST',headers:authHeaders({'Content-Type':'application/json'}),body:JSON.stringify(payload),cache:'no-store'};
   if(extra&&extra.signal) opt.signal=extra.signal;
   const r=await fetch('/api/v1/network/setMqttParam',opt);
   let j=null;
@@ -4534,6 +4713,7 @@ async function postMqttSave(payload, extra){
     if(isAbort(e)) throw e;
     const err=new Error('incomplete'); err.name='AbortError'; throw err;
   }
+  if(r.status===401){ onAuthRejected(r.status); throw new Error((j&&j.msg)||'HTTP 401'); }
   if(!r.ok) throw new Error((j&&j.msg)||('HTTP '+r.status));
   if(!j || typeof j.code!=='number'){
     const err=new Error('incomplete'); err.name='AbortError'; throw err;
@@ -4649,6 +4829,7 @@ async function loadInfo(){
       }
     });
     const snEl=$('ovSnVal'); if(snEl) snEl.textContent=(i.sn&&i.sn.length)?i.sn:'—';
+    const partEl=$('ovPartVal'); if(partEl && i.otaPartition) partEl.textContent=i.otaPartition;
     const sysSn=$('sysSnVal'); if(sysSn) sysSn.textContent=(i.sn&&i.sn.length)?i.sn:'—';
     document.querySelectorAll('.sys-block .meta-val').forEach((el,idx)=>{
       if(el.id==='sysSnVal') return;
@@ -4841,9 +5022,19 @@ async function waitDisplayIdle(timeoutMs){
   }
   return null;
 }
-if($('btnLogDl')) $('btnLogDl').onclick=()=>{
+if($('btnLogDl')) $('btnLogDl').onclick=async()=>{
   if($('btnLogDl').disabled){ toast(t('toast.log_unavailable')); return; }
-  window.location.href='/api/v1/system/eventLog?_='+Date.now();
+  try{
+    const res=await fetch('/api/v1/system/eventLog?_='+Date.now(),{headers:authHeaders(),cache:'no-store'});
+    if(res.status===401){ onAuthRejected(res.status); return; }
+    if(!res.ok) throw new Error('HTTP '+res.status);
+    const blob=await res.blob();
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=url; a.download='ek410-event.log';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url), 1000);
+  }catch(e){ toast(e.message||'download failed'); }
 };
 if($('btnLogClear')) $('btnLogClear').onclick=async()=>{
   if($('btnLogClear').disabled){ toast(t('toast.log_unavailable')); return; }
@@ -5408,6 +5599,7 @@ if($('btnOtaUpload')) $('btnOtaUpload').onclick=async()=>{
       const xhr=new XMLHttpRequest();
       xhr.open('POST','/api/v1/system/uploadFirmware');
       xhr.setRequestHeader('Content-Type','application/octet-stream');
+      if(authHdr) xhr.setRequestHeader('Authorization', authHdr);
       xhr.timeout=600000; /* large SoftAP uploads */
       xhr.upload.onprogress=ev=>{
         if(!ev.lengthComputable) return;
@@ -5417,6 +5609,7 @@ if($('btnOtaUpload')) $('btnOtaUpload').onclick=async()=>{
       };
       xhr.onload=()=>{
         let j=null; try{j=JSON.parse(xhr.responseText)}catch(e){}
+        if(xhr.status===401) onAuthRejected(401);
         if(xhr.status>=200&&xhr.status<300 && j&&j.code===0){
           if(lab) lab.textContent='100%';
           resolve(j);
@@ -5441,7 +5634,12 @@ if($('btnReboot')) $('btnReboot').onclick=async()=>{
 };
 if($('btnFactory')) $('btnFactory').onclick=async()=>{
   if(!await ask(t('sys.factory'), 'Erase Wi-Fi / MQTT / name?')) return;
-  try{ await post('/api/v1/system/setDevFactory',{}); toast('Factory reset…'); }catch(e){ toast(e.message||'failed'); }
+  try{
+    await post('/api/v1/system/setDevFactory',{});
+    setAuthHeader('');
+    stopAppPollers();
+    toast('Factory reset…');
+  }catch(e){ toast(e.message||'failed'); }
 };
 
 /* Image → dither → uploadFrame (Image mode only; never touch MD/Editor state) */
@@ -5506,7 +5704,7 @@ async function uploadRawFrameBytes(frame){
       const ctrl=new AbortController();
       const to=setTimeout(()=>ctrl.abort(), 120000);
       try{
-        return await fetch('/api/v1/display/uploadFrame',{method:'POST',body:frame,signal:ctrl.signal});
+        return await fetch('/api/v1/display/uploadFrame',{method:'POST',headers:authHeaders(),body:frame,signal:ctrl.signal});
       }catch(e){
         if(e&&e.name==='AbortError') throw new Error(lang==='zh'?'上传超时，请等刷屏结束后再试':'Upload timed out — wait for the refresh, then retry');
         throw e;
@@ -5519,7 +5717,7 @@ async function uploadRawFrameBytes(frame){
       if(String(e&&e.message||'').includes('Upload timed out')||String(e&&e.message||'').includes('上传超时')) throw e;
       await new Promise(r=>setTimeout(r,1500));
       try{
-        const ir=await fetch('/api/v1/system/getDevInfo',{signal:AbortSignal.timeout?AbortSignal.timeout(4000):undefined});
+        const ir=await fetch('/api/v1/system/getDevInfo',{headers:authHeaders(),signal:AbortSignal.timeout?AbortSignal.timeout(4000):undefined});
         const info=await ir.json().catch(()=>null);
         if(info&&info.displayBusy){
           toast(lang==='zh'?'连接抖动，设备已收到并正在刷屏…':'Connection reset — device received frame and is refreshing…',5000);
@@ -5531,6 +5729,7 @@ async function uploadRawFrameBytes(frame){
       res=await sendFrame();
     }
     const j=await res.json().catch(()=>({}));
+    if(res.status===401) onAuthRejected(401);
     if(!res.ok||(j.code!=null&&j.code!==0)) throw new Error(mapDeviceErr(j.msg)||('HTTP '+res.status));
     /* uploadFrame is synchronous through panel write; refresh finishes before return. */
     toast(lang==='zh'?'已刷到屏幕':'Pushed to panel',4000);
@@ -5671,26 +5870,184 @@ if($('dispPush')) $('dispPush').onclick=async()=>{
   finally{ setDispPushBusy(false); }
 };
 
-/* boot */
-loadCfg(); loadPower(); loadEventLogMeta(); loadInfo().then(()=>armInfoPoll());
-armInfoPoll();
-/* Show current panel snapshot on Overview (not Display editor). */
-setTimeout(()=>{ loadOverviewPanel(true, true); }, 400);
-armOverviewPanelPoll();
-/* Auto-scan only while SoftAP is up (avoid disrupting STA). */
-setTimeout(async()=>{
+let _lanHttpEnabled=true;
+function syncLanHttpSeg(on){
+  _lanHttpEnabled=!!on;
+  const box=$('lanHttpSeg');
+  if(!box) return;
+  box.querySelectorAll('button').forEach(b=>b.classList.toggle('on', (b.dataset.lan==='1')===_lanHttpEnabled));
+}
+async function loadSecurity(){
   try{
-    const i=await get('/api/v1/system/getDevInfo');
-    if(i && i.softapUp && typeof scanWifiNetworks==='function') scanWifiNetworks();
+    const s=await get('/api/v1/system/getSecurityParam');
+    syncLanHttpSeg(s.lanHttpEnabled!==false);
+    if($('secUser')&&s.username) $('secUser').value=s.username;
   }catch(_){}
-}, 800);
-window.addEventListener('online',()=>loadInfo());
-document.addEventListener('visibilitychange',()=>{
-  if(document.hidden) return;
-  loadInfo();
-  const page=$('page-overview');
-  if(!page || !page.hidden) loadOverviewPanel(true, false);
-});
+}
+if($('lanHttpSeg')){
+  $('lanHttpSeg').querySelectorAll('button').forEach(btn=>{
+    btn.onclick=async()=>{
+      const next=(btn.dataset.lan==='1');
+      if(next===_lanHttpEnabled) return;
+      if(!next){
+        let isAp=softapKnownUp;
+        try{ const st=await get('/api/v1/system/authStatus'); isAp=!!st.softap; }catch(_){}
+        if(!isAp && !await ask(t('sys.lan_http'), t('sys.lan_http_confirm'))) return;
+      }
+      try{
+        const r=await post('/api/v1/system/setSecurityParam',{lanHttpEnabled:next});
+        syncLanHttpSeg(r.lanHttpEnabled!==false);
+        if(r.lanHttpEnabled) toast(t('toast.lan_http_on'));
+        else if(r.deferred) toast(t('toast.lan_http_off_ap'), 4000);
+        else{
+          toast(t('toast.lan_http_off_lan'), 4000);
+          stopAppPollers();
+        }
+      }catch(e){ toast(e.message||'save failed'); }
+    };
+  });
+}
+if($('btnAuthSave')){
+  $('btnAuthSave').onclick=async()=>{
+    const user=($('secUser')&&$('secUser').value||'').trim();
+    const cur=($('secCurPass')&&$('secCurPass').value)||'';
+    const np=($('secNewPass')&&$('secNewPass').value)||'';
+    const np2=($('secNewPass2')&&$('secNewPass2').value)||'';
+    if(!validAuthUsername(user)){ toast(t('auth.err_user'), 3500); return; }
+    if(!cur){ toast(t('auth.err_cur'), 3000); return; }
+    if(!validAuthPassword(np)){ toast(t('auth.err_pass_len'), 3500); return; }
+    if(np!==np2){ toast(t('auth.err_pass_match'), 3000); return; }
+    busy($('btnAuthSave'),1);
+    try{
+      await post('/api/v1/system/setAuth',{username:user,currentPassword:cur,password:np});
+      setAuthHeader(makeBasicHeader(user, np));
+      if($('secCurPass')) $('secCurPass').value='';
+      if($('secNewPass')) $('secNewPass').value='';
+      if($('secNewPass2')) $('secNewPass2').value='';
+      toast(t('toast.auth_saved'));
+    }catch(e){ toast(e.message||'save failed', 4000); }
+    finally{ busy($('btnAuthSave'),0); }
+  };
+}
+if($('btnLogout')){
+  $('btnLogout').onclick=()=>{
+    setAuthHeader('');
+    stopAppPollers();
+    appBooted=false;
+    if($('authPass')) $('authPass').value='';
+    checkAuthAndBoot();
+  };
+}
+if($('btnAuthRetry')){
+  $('btnAuthRetry').onclick=()=>checkAuthAndBoot();
+}
+if($('authGateForm')){
+  $('authGateForm').addEventListener('submit', async()=>{
+    const btn=$('btnAuthSubmit');
+    const errEl=$('authErr');
+    const setErr=msg=>{ if(errEl){ errEl.hidden=!msg; errEl.textContent=msg||''; } };
+    setErr('');
+    const user=($('authUser')&&$('authUser').value||'').trim();
+    const pass=($('authPass')&&$('authPass').value)||'';
+    if(!validAuthUsername(user)){ setErr(t('auth.err_user')); return; }
+    if(authGateMode==='setup'){
+      const pass2=($('authPass2')&&$('authPass2').value)||'';
+      if(!validAuthPassword(pass)){ setErr(t('auth.err_pass_len')); return; }
+      if(pass!==pass2){ setErr(t('auth.err_pass_match')); return; }
+      busy(btn,1);
+      try{
+        const r=await fetch('/api/v1/system/setAuth',{
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({username:user,password:pass}),
+          cache:'no-store'
+        });
+        const j=await r.json().catch(()=>({}));
+        if(!r.ok||(j.code!=null&&j.code!==0)) throw new Error((j&&j.msg)||('HTTP '+r.status));
+        setAuthHeader(makeBasicHeader(user, pass));
+        if($('authPass')) $('authPass').value='';
+        if($('authPass2')) $('authPass2').value='';
+        if($('authGate')) $('authGate').hidden=true;
+        authGateMode='';
+        startAppBoot();
+      }catch(e){ setErr(e.message||'setup failed'); }
+      finally{ busy(btn,0); }
+      return;
+    }
+    if(!pass){ setErr(t('auth.err_bad_creds')); return; }
+    busy(btn,1);
+    try{
+      const hdr=makeBasicHeader(user, pass);
+      const r=await fetch('/api/v1/system/authStatus',{
+        headers:{'Authorization':hdr},
+        cache:'no-store'
+      });
+      const j=await r.json().catch(()=>({}));
+      if(j.rateLimited){ setErr(t('auth.err_rate')); return; }
+      if(!j.authenticated){ setErr(t('auth.err_bad_creds')); return; }
+      setAuthHeader(hdr);
+      if($('authPass')) $('authPass').value='';
+      if($('authGate')) $('authGate').hidden=true;
+      authGateMode='';
+      startAppBoot();
+    }catch(e){ setErr(e.message||'login failed'); }
+    finally{ busy(btn,0); }
+  });
+}
+
+function startAppBoot(){
+  loadCfg(); loadPower(); loadSecurity(); loadEventLogMeta();
+  loadInfo().then(()=>armInfoPoll());
+  armInfoPoll();
+  if(!appBooted){
+    appBooted=true;
+    /* Show current panel snapshot on Overview (not Display editor). */
+    setTimeout(()=>{ loadOverviewPanel(true, true); }, 400);
+    /* Auto-scan only while SoftAP is up (avoid disrupting STA). */
+    setTimeout(async()=>{
+      try{
+        const i=await get('/api/v1/system/getDevInfo');
+        if(i && i.softapUp && typeof scanWifiNetworks==='function') scanWifiNetworks();
+      }catch(_){}
+    }, 800);
+  }
+  armOverviewPanelPoll();
+}
+async function checkAuthAndBoot(){
+  if(_authCheckInFlight) return;
+  _authCheckInFlight=true;
+  showAuthGate('checking');
+  try{
+    const r=await fetch('/api/v1/system/authStatus',{headers:authHeaders(),cache:'no-store'});
+    const st=await r.json().catch(()=>null);
+    if(!st){ showAuthGate('login'); return; }
+    if(!st.softap && st.lanHttpEnabled===false){
+      showAuthGate('lan_disabled');
+      return;
+    }
+    if(!st.configured){
+      if(st.softap){
+        if($('authUser')&&!$('authUser').value) $('authUser').value='admin';
+        showAuthGate('setup');
+      }else{
+        showAuthGate('sta_setup');
+      }
+      return;
+    }
+    if(!st.authenticated){
+      if(authHdr) setAuthHeader('');
+      showAuthGate('login', st.rateLimited?t('auth.err_rate'):'');
+      return;
+    }
+    if($('authGate')) $('authGate').hidden=true;
+    authGateMode='';
+    startAppBoot();
+  }catch(_){
+    showAuthGate('login');
+  }finally{
+    _authCheckInFlight=false;
+  }
+}
 
 /* Restore panel orientation before first paint (default landscape). */
 (()=>{
@@ -5761,6 +6118,16 @@ document.addEventListener('visibilitychange',()=>{
   });
 })();
 applyI18n();
+
+/* boot */
+checkAuthAndBoot();
+window.addEventListener('online',()=>{ if(appBooted&&!authGateMode) loadInfo(); });
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden||!appBooted||authGateMode) return;
+  loadInfo();
+  const page=$('page-overview');
+  if(!page || !page.hidden) loadOverviewPanel(true, false);
+});
 </script>
 </body>
 </html>

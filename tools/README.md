@@ -19,7 +19,7 @@ Repository: [https://github.com/camthink-ai/EK410](https://github.com/camthink-a
 | `tests/` | The tests behind the runner: JSON depth guard (C), native frame layout, QA gate semantics, embedded web page, font tables, repo hygiene |
 | `qa_lib/` | Result model, firmware SHA / embedded version, power-meter stub |
 | `frame_convert.py` | Image → 960000-byte native panel frame (CS0/CS1 halves, 90° rotated, 4-bit Spectra 6 codes). `--fit stretch\|contain\|cover`, `--portrait`; `--dither` = serpentine Floyd–Steinberg with the firmware's rule that grey takes black and white only, plus `--grey-spread` (how tinted a light colour may be and still count as grey), `--white-from` (lighter greys are plain white), `--pattern bayer` (regular dots) (`--dither console` = the web console's dither, which has no rule for grey); `unpack()` reads a frame back |
-| `gen_font.py` | 8×16 ASCII font header from Noto Sans Mono CJK SC (OFL) — `EK410_MONO_FONT=<path>`; font not committed |
+| `gen_font_latin.py` | Proportional Inter Medium Latin font (`font_latin.{h,c}`, OFL) — `EK410_LATIN_FONT=<path>`; font not committed |
 | `gen_font_hz.py` | 16×16 CJK subset font from Noto Sans CJK SC (OFL) — `EK410_CJK_FONT=<path>`; font not committed |
 | `gen_splash_logo.py` | Brand PNG → `main/splash_logo_data.h` |
 | `stability_stress.py` | Longevity / stress helper over serial or HTTP (`--mqtt-password` for the broker-downlink case) |
@@ -61,7 +61,7 @@ python3 tools/frame_convert.py photo.jpg -o frame.bin --dither --fit contain
 python3 tools/frame_convert.py dashboard.png -o frame.bin --dither --grey-spread 32 --white-from 205 --pattern bayer
 # Regenerate the CJK font table (Noto Sans CJK SC is not committed):
 EK410_CJK_FONT=/path/to/NotoSansCJKsc-Regular.otf python3 tools/gen_font_hz.py
-EK410_MONO_FONT=/path/to/NotoSansMonoCJKsc-Regular.otf python3 tools/gen_font.py
+EK410_LATIN_FONT=/path/to/Inter-Medium.ttf python3 tools/gen_font_latin.py
 
 # On-device verification of the 1.3.10 fixes (device IP; LAN or 192.168.4.1)
 python3 tools/fix_verification.py --host IP

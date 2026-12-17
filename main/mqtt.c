@@ -32,6 +32,7 @@
 #include "cJSON.h"
 
 #include "mqtt.h"
+#include "mqtt_ack_q.h"
 #include "json_guard.h"
 #include "ota.h"
 #include "config.h"
@@ -86,6 +87,8 @@ static volatile bool s_previewDue;
 /* Telemetry publish runs on its own task — never block esp_timer. */
 static volatile bool s_telemBusy;
 static volatile bool s_stopping;
+static mqtt_ack_q_t s_ackQ;
+static portMUX_TYPE s_ackQMux = portMUX_INITIALIZER_UNLOCKED;
 
 /* mqtt_stop() re-arms a 3 s start-retry on STA. URL image TLS and OTA stop
  * the client precisely to free internal RAM for a second TLS session, so
@@ -179,6 +182,9 @@ void mqtt_forget_error(void)
     s_nextAttemptUs = 0;
     s_discAttempts = 0;
     mqtt_clear_fail();
+    portENTER_CRITICAL(&s_ackQMux);
+    mqtt_ack_q_clear(&s_ackQ);
+    portEXIT_CRITICAL(&s_ackQMux);
 }
 #define MQTT_START_MIN_HEAP 48000
 /* Task stacks must live in internal RAM on ESP32-C61 (PSRAM stacks break create). */
@@ -433,6 +439,8 @@ bool mqtt_publish_telemetry(void)
     /* online tracks Wi-Fi + MQTT — do not claim cloud-ready when STA is down. */
     cJSON_AddBoolToObject(root, "online", wifi_sta_is_connected());
     cJSON_AddBoolToObject(root, "httpServerUp", http_server_is_up());
+    cJSON_AddBoolToObject(root, "lanHttpEnabled", cfg_lan_http_enabled());
+    cJSON_AddBoolToObject(root, "authConfigured", cfg_auth_configured());
     cJSON_AddNumberToObject(root, "ts", (double)now_s());
     const bool preview_attached = (prev != NULL);
     ESP_LOGI(TAG, "telemetry build frame_present=%d preview_b64=%u due=%d",
@@ -496,19 +504,20 @@ bool mqtt_publish_telemetry(void)
     return ok;
 }
 
-void mqtt_publish_cmd_ack(const char *cmd, const char *status, const char *detail)
+static bool publish_cmd_ack_now(const char *cmd, const char *status,
+                                const char *detail, int64_t ts_s)
 {
-    if (!g_MQ.client) {
-        return;
+    if (!g_MQ.client || !g_MQ.isConnected) {
+        return false;
     }
-    /* Reached from the downlink handler on mqtt_task: no devInfo_t local. */
+    /* Reached from the downlink handler / connect callback on mqtt_task: no devInfo_t local. */
     char devName[sizeof(((devInfo_t *)0)->devName)];
     char deviceId[sizeof(((devInfo_t *)0)->deviceId)];
     cfg_dev_name(devName, sizeof(devName));
     cfg_device_id(deviceId, sizeof(deviceId));
     cJSON *root = cJSON_CreateObject();
     if (!root) {
-        return;
+        return false;
     }
     cJSON_AddStringToObject(root, "type", "cmd_ack");
     cJSON_AddStringToObject(root, "devName", devName);
@@ -516,15 +525,78 @@ void mqtt_publish_cmd_ack(const char *cmd, const char *status, const char *detai
     cJSON_AddStringToObject(root, "last_cmd", cmd ? cmd : "");
     cJSON_AddStringToObject(root, "cmd_status", status ? status : "");
     cJSON_AddStringToObject(root, "detail", detail ? detail : "");
-    cJSON_AddNumberToObject(root, "ts", (double)now_s());
+    cJSON_AddNumberToObject(root, "ts", (double)ts_s);
     char *json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
-    if (json) {
-        if (!publish_up(json, 0)) {
-            ESP_LOGW(TAG, "cmd_ack not sent (%s/%s)",
-                     cmd ? cmd : "", status ? status : "");
+    if (!json) {
+        return false;
+    }
+    bool ok = publish_up(json, 0);
+    free(json);
+    return ok;
+}
+
+static void mqtt_flush_pending_acks(void)
+{
+    for (int i = 0; i < MQTT_ACK_Q_CAP; i++) {
+        if (!g_MQ.client || !g_MQ.isConnected) {
+            break;
         }
-        free(json);
+        mqtt_ack_item_t item;
+        int64_t ts = now_s();
+        portENTER_CRITICAL(&s_ackQMux);
+        bool has = mqtt_ack_q_peek(&s_ackQ, ts, &item);
+        portEXIT_CRITICAL(&s_ackQMux);
+        if (!has) {
+            break;
+        }
+        if (!publish_cmd_ack_now(item.cmd, item.status, item.detail, item.ts_s)) {
+            ESP_LOGW(TAG, "pending cmd_ack flush failed (%s/%s)", item.cmd, item.status);
+            break;
+        }
+        portENTER_CRITICAL(&s_ackQMux);
+        mqtt_ack_item_t cur;
+        if (mqtt_ack_q_peek(&s_ackQ, ts, &cur) &&
+            cur.ts_s == item.ts_s &&
+            strcmp(cur.cmd, item.cmd) == 0 &&
+            strcmp(cur.status, item.status) == 0 &&
+            strcmp(cur.detail, item.detail) == 0) {
+            mqtt_ack_q_pop(&s_ackQ);
+        }
+        portEXIT_CRITICAL(&s_ackQMux);
+    }
+}
+
+bool mqtt_has_pending_ack(void)
+{
+    if (cfg_mqtt_host_empty()) {
+        return false;
+    }
+    int64_t ts = now_s();
+    portENTER_CRITICAL(&s_ackQMux);
+    bool pending = mqtt_ack_q_has_pending(&s_ackQ, ts);
+    portEXIT_CRITICAL(&s_ackQMux);
+    return pending;
+}
+
+void mqtt_publish_cmd_ack(const char *cmd, const char *status, const char *detail)
+{
+    int64_t ts = now_s();
+    if (g_MQ.client && g_MQ.isConnected) {
+        if (publish_cmd_ack_now(cmd, status, detail, ts)) {
+            return;
+        }
+        ESP_LOGW(TAG, "cmd_ack not sent (%s/%s)",
+                 cmd ? cmd : "", status ? status : "");
+    }
+    if (!cfg_mqtt_host_empty() && cmd && cmd[0]) {
+        portENTER_CRITICAL(&s_ackQMux);
+        bool queued = mqtt_ack_q_push(&s_ackQ, cmd, status, detail, ts);
+        portEXIT_CRITICAL(&s_ackQMux);
+        if (queued) {
+            ESP_LOGI(TAG, "cmd_ack queued for reconnect (%s/%s)",
+                     cmd, status ? status : "");
+        }
     }
 }
 
@@ -735,6 +807,19 @@ static void handle_command(const char *raw, int len)
             sleep_clear_hibernate_return();
             sleep_cancel();
             mqtt_publish_cmd_ack(cmd, "ok", "always");
+        }
+    } else if (!strcasecmp(cmd, "set_security")) {
+        cJSON *lh = cJSON_GetObjectItem(p, "lanHttpEnabled");
+        if (!cJSON_IsBool(lh)) {
+            mqtt_publish_cmd_ack(cmd, "error", "missing lanHttpEnabled");
+        } else {
+            bool en = cJSON_IsTrue(lh);
+            if (cfg_set_lan_http_enabled(en) != ESP_OK) {
+                mqtt_publish_cmd_ack(cmd, "error", "security save failed");
+            } else {
+                wifi_httpd_sync_bg();
+                mqtt_publish_cmd_ack(cmd, "ok", en ? "lan_http_on" : "lan_http_off");
+            }
         }
     } else {
         mqtt_publish_cmd_ack(cmd && cmd[0] ? cmd : "(empty)", "error", "unknown command");
@@ -975,6 +1060,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         mqtt_clear_fail();
         evtlog_event("MQTT", "connected sub=%s qos=%d", g_MQ.topicDown, qos);
         publish_status("online", 1);
+        mqtt_flush_pending_acks();
         /* Do NOT publish full telemetry here — it races PAGE/BLE enter.
          * Preview is armed only by mqtt_note_frame_changed() after a panel
          * save; reconnecting must not queue another 160 KB uplink. */
@@ -1159,6 +1245,9 @@ static void mqtt_open_teardown(TaskHandle_t cmd_h, TaskHandle_t up_h)
 void mqtt_open(void)
 {
     memset(&g_MQ, 0, sizeof(mdMqtt_t));
+    portENTER_CRITICAL(&s_ackQMux);
+    mqtt_ack_q_init(&s_ackQ);
+    portEXIT_CRITICAL(&s_ackQMux);
     s_mqttInfraOk = false;
     s_telemetryTimer = NULL;
     s_startRetryTimer = NULL;

@@ -85,12 +85,16 @@ def main():
             ["-lm"])))
         results.append(("ct_prov_frag", *run_c_test(
             work, "ct_prov_frag", ["ct_prov_frag.c", "tools/tests/test_ct_prov_frag.c"])))
+        results.append(("mqtt_ack_q", *run_c_test(
+            work, "mqtt_ack_q", ["mqtt_ack_q.c", "tools/tests/test_mqtt_ack_q.c"])))
+        results.append(("http_auth", *run_c_test(
+            work, "http_auth", ["http_auth.c", "tools/tests/test_http_auth.c"])))
         results.append(("url_guard", *run_c_test(
             work, "url_guard", ["url_guard.c", "tools/tests/test_url_guard.c"],
             extra_inc=["tools/tests/stub_net"],
             extra_flags=["-D_POSIX_C_SOURCE=200809L", "-D_DARWIN_C_SOURCE"])))
         results.append(("canvas", *run_c_test(
-            work, "canvas", ["canvas.c", "qrcodegen.c", "font_hz16.c", "tools/tests/test_canvas.c"],
+            work, "canvas", ["canvas.c", "qrcodegen.c", "font_hz16.c", "font_latin.c", "tools/tests/test_canvas.c"],
             extra_inc=["tools/tests/stub_canvas"],
             extra_flags=["-D_POSIX_C_SOURCE=200809L", "-D_DARWIN_C_SOURCE"])))
         for name in ("test_frame_convert.py", "test_img_dither_layout.py", "test_exif_pillow.py",

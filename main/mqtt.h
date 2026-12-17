@@ -76,6 +76,8 @@ bool mqtt_preview_due_take(void);
 
 /* Async command result (e.g. display_url finished after "queued" ack). */
 void mqtt_publish_cmd_ack(const char *cmd, const char *status, const char *detail);
+/** True when a completion cmd_ack is waiting in the offline buffer for reconnect. */
+bool mqtt_has_pending_ack(void);
 
 /* SoftAP/STA MQTT probe: ensure client up, wait for connect, publish telemetry.
  * Returns 0 on success; fills errBuf on failure. timeout_ms typically 8000. */

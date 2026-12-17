@@ -32,8 +32,39 @@
 
 static devInfo_t g_devInfo = {0};
 static factoryInfo_t g_factory = {0};
+static securityAttr_t s_sec = { .lanHttpEnabled = true };
 static portMUX_TYPE s_cfgMux = portMUX_INITIALIZER_UNLOCKED;
 static volatile int s_powerModeCache = POWER_MODE_ALWAYS;
+
+static void security_load_cache(void)
+{
+    securityAttr_t loaded = { .lanHttpEnabled = true };
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
+        int32_t v = 0;
+        if (nvs_get_i32(h, "lanhttp", &v) == ESP_OK) {
+            loaded.lanHttpEnabled = (v != 0);
+        }
+        v = 0;
+        if (nvs_get_i32(h, "authcfg", &v) == ESP_OK && v != 0) {
+            size_t ulen = sizeof(loaded.username);
+            size_t slen = sizeof(loaded.salt);
+            size_t hlen = sizeof(loaded.hash);
+            if (nvs_get_str(h, "authusr", loaded.username, &ulen) == ESP_OK &&
+                loaded.username[0] != '\0' &&
+                nvs_get_blob(h, "authslt", loaded.salt, &slen) == ESP_OK &&
+                slen == sizeof(loaded.salt) &&
+                nvs_get_blob(h, "authhsh", loaded.hash, &hlen) == ESP_OK &&
+                hlen == sizeof(loaded.hash)) {
+                loaded.authConfigured = true;
+            }
+        }
+        nvs_close(h);
+    }
+    portENTER_CRITICAL(&s_cfgMux);
+    s_sec = loaded;
+    portEXIT_CRITICAL(&s_cfgMux);
+}
 
 static bool factory_field_ok(const char *s, size_t max_len)
 {
@@ -144,6 +175,7 @@ void config_open(void)
     strlcpy(g_devInfo.fwVersion, FW_VERSION, sizeof(g_devInfo.fwVersion));
     strlcpy(g_devInfo.panel, "EK410 7.09\" 1600x1200 6c", sizeof(g_devInfo.panel));
     ensure_device_identity();
+    security_load_cache();
     powerAttr_t p;
     cfg_get_power_attr(&p);
     s_powerModeCache = p.mode;
@@ -1018,11 +1050,107 @@ esp_err_t cfg_factory_reset(void)
     s_mqtt_ca_loaded = true;
     s_bleIdleSec = 0;
     s_bleIdleLoaded = true;
+    memset(&s_sec, 0, sizeof(s_sec));
+    s_sec.lanHttpEnabled = true;
     portEXIT_CRITICAL(&s_cfgMux);
     s_powerModeCache = POWER_MODE_ALWAYS;
     evtlog_clear();
     last_frame_clear();
     evtlog_event("BOOT", "factory reset (uid+factory SN preserved)");
     ESP_LOGW(TAG, "factory reset done (uid + factory ns preserved)");
+    return ESP_OK;
+}
+
+void cfg_get_security_attr(securityAttr_t *out)
+{
+    if (!out) {
+        return;
+    }
+    portENTER_CRITICAL(&s_cfgMux);
+    *out = s_sec;
+    portEXIT_CRITICAL(&s_cfgMux);
+}
+
+bool cfg_auth_configured(void)
+{
+    portENTER_CRITICAL(&s_cfgMux);
+    bool on = s_sec.authConfigured;
+    portEXIT_CRITICAL(&s_cfgMux);
+    return on;
+}
+
+bool cfg_lan_http_enabled(void)
+{
+    portENTER_CRITICAL(&s_cfgMux);
+    bool on = s_sec.lanHttpEnabled;
+    portEXIT_CRITICAL(&s_cfgMux);
+    return on;
+}
+
+esp_err_t cfg_set_auth_credentials(const char *username,
+                                   const uint8_t salt[16],
+                                   const uint8_t hash[32])
+{
+    if (!username || !username[0] || strlen(username) >= sizeof(s_sec.username) ||
+        !salt || !hash) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "auth nvs_open: %s", esp_err_to_name(err));
+        return err;
+    }
+    do {
+        if ((err = nvs_set_str(h, "authusr", username)) != ESP_OK) {
+            break;
+        }
+        if ((err = nvs_set_blob(h, "authslt", salt, 16)) != ESP_OK) {
+            break;
+        }
+        if ((err = nvs_set_blob(h, "authhsh", hash, 32)) != ESP_OK) {
+            break;
+        }
+        if ((err = nvs_set_i32(h, "authcfg", 1)) != ESP_OK) {
+            break;
+        }
+        err = nvs_commit(h);
+    } while (0);
+    nvs_close(h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "auth persist failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    portENTER_CRITICAL(&s_cfgMux);
+    s_sec.authConfigured = true;
+    strlcpy(s_sec.username, username, sizeof(s_sec.username));
+    memcpy(s_sec.salt, salt, sizeof(s_sec.salt));
+    memcpy(s_sec.hash, hash, sizeof(s_sec.hash));
+    portEXIT_CRITICAL(&s_cfgMux);
+    ESP_LOGI(TAG, "http auth credentials saved (user=%s)", username);
+    return ESP_OK;
+}
+
+esp_err_t cfg_set_lan_http_enabled(bool enabled)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "lanhttp nvs_open: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = nvs_set_i32(h, "lanhttp", enabled ? 1 : 0);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "lanhttp persist failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    portENTER_CRITICAL(&s_cfgMux);
+    s_sec.lanHttpEnabled = enabled;
+    portEXIT_CRITICAL(&s_cfgMux);
+    ESP_LOGI(TAG, "lanHttpEnabled=%d", enabled ? 1 : 0);
     return ESP_OK;
 }

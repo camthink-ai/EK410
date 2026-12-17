@@ -20,8 +20,8 @@ extern "C" {
 /** Model wire name used in device.info / discovery. */
 #define CT_PROV_MODEL_NAME "EK410"
 
-/** BLE advertising model_code (unknown to NeoLink is still connectable). */
-#define CT_PROV_MODEL_CODE 0x03
+/** BLE advertising model_code (0x04 = EK410; 0x01=NE101, 0x02=NE301, 0x03=NE503). */
+#define CT_PROV_MODEL_CODE 0x04
 
 /** HTTP POST /api/v1/ctprov handler. */
 esp_err_t ct_prov_http_handle(httpd_req_t *req);

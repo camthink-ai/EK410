@@ -25,6 +25,7 @@
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "esp_system.h"
+#include "lwip/sockets.h"
 #if CONFIG_BT_NIMBLE_ENABLED
 #include "esp_coexist.h"
 #endif
@@ -183,6 +184,7 @@ enum {
     WIFI_BG_HTTPD_RETRY = 5,
     WIFI_BG_AP_OPEN = 6,
     WIFI_BG_BLE_OPEN = 7,
+    WIFI_BG_HTTPD_SYNC = 8,
 };
 #define WIFI_BG_STACK 6144
 #define WIFI_BG_Q_LEN 8
@@ -208,6 +210,7 @@ static void wifi_bg_post(int cmd)
 
 static void wifi_bg_run_httpd_watchdog(void);
 static void wifi_bg_run_httpd_retry(void);
+static void wifi_bg_run_httpd_sync(void);
 
 static void wifi_bg_worker(void *arg)
 {
@@ -252,6 +255,8 @@ static void wifi_bg_worker(void *arg)
             mqtt_start();
         } else if (cmd == WIFI_BG_HTTPD_RETRY) {
             wifi_bg_run_httpd_retry();
+        } else if (cmd == WIFI_BG_HTTPD_SYNC) {
+            wifi_bg_run_httpd_sync();
         }
     }
 }
@@ -315,6 +320,24 @@ static void httpd_wait_heap_for_start(void)
 
 static bool s_httpdPausedForMqtt;
 
+static void wifi_bg_run_httpd_sync(void)
+{
+    if (wifi_ble_prov_busy() || s_softapOpening || s_softapClosing || s_httpdPausedForMqtt) {
+        return;
+    }
+    if (wifi_httpd_wanted()) {
+        if (!http_server_is_up() && (s_softapUp || wifi_sta_is_connected())) {
+            httpd_wait_heap_for_start();
+            http_server_start();
+            if (!http_server_is_up()) {
+                httpd_arm_retry(20);
+            }
+        }
+    } else if (http_server_is_up() || http_server_is_stopping()) {
+        http_server_stop();
+    }
+}
+
 int wifi_httpd_pause_for_mqtt(void)
 {
     if (wifi_ble_prov_busy()) {
@@ -372,6 +395,11 @@ void wifi_httpd_resume_after_mqtt(void)
         s_httpdPausedForMqtt = false;
         return;
     }
+    if (!wifi_httpd_wanted()) {
+        s_httpdPausedForMqtt = false;
+        wifi_led_apply_idle_state();
+        return;
+    }
     if (!s_httpdPausedForMqtt && http_server_is_up()) {
         wifi_led_apply_idle_state();
         return;
@@ -414,24 +442,26 @@ void wifi_network_services_restore(bool want_mqtt)
     if (http_server_is_stopping()) {
         (void)http_server_stop_wait(2000);
     }
-    httpd_wait_heap_for_start();
-    ESP_LOGI(TAG, "services restore heap free %u int %u largest_int %u",
-             (unsigned)esp_get_free_heap_size(),
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    if (wifi_httpd_wanted()) {
+        httpd_wait_heap_for_start();
+        ESP_LOGI(TAG, "services restore heap free %u int %u largest_int %u",
+                 (unsigned)esp_get_free_heap_size(),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 
-    if (!http_server_is_up()) {
-        size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-        if (largest >= 7168) {
-            http_server_start();
-        } else {
-            ESP_LOGW(TAG, "services restore httpd deferred (largest_int=%u)",
-                     (unsigned)largest);
+        if (!http_server_is_up()) {
+            size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+            if (largest >= 7168) {
+                http_server_start();
+            } else {
+                ESP_LOGW(TAG, "services restore httpd deferred (largest_int=%u)",
+                         (unsigned)largest);
+            }
         }
-    }
-    if (!http_server_is_up()) {
-        httpd_arm_retry(30);
-        ESP_LOGW(TAG, "services restore — httpd not up, retry armed");
+        if (!http_server_is_up()) {
+            httpd_arm_retry(30);
+            ESP_LOGW(TAG, "services restore — httpd not up, retry armed");
+        }
     }
 
     /* SoftAP+STA: mqtt_bringup pauses httpd briefly then resumes lean web. */
@@ -923,35 +953,40 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             /* MQTT/httpd stay down across BLE enter/window/close teardown. */
         } else {
             wifi_led_apply_idle_state();
-            /*
-             * Always httpd before mqtt on GOT_IP. mqtt has its own start-retry
-             * timer; httpd used to lose SoftAP-close / cold-boot races and leave
-             * LAN Web dead while the cloud still looked online.
-             */
-            if (!http_server_is_up()) {
-                size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-                if (largest >= 7168) {
-                    http_server_start();
-                } else {
-                    ESP_LOGW(TAG, "GOT_IP httpd deferred (largest_int=%u)",
-                             (unsigned)largest);
-                }
-            }
-            if (http_server_is_up()) {
-                /* Confirm OTA once LAN web is up (covers headless / late IP). */
-                ota_selfcheck(true);
-            }
-            if (s_softapUp) {
-                /* SoftAP web first — mqtt_start pauses httpd; defer restore. */
-                if (!http_server_is_up()) {
-                    httpd_arm_retry(20);
-                }
-                softap_arm_mqtt_defer();
-            } else if (http_server_is_up()) {
+            if (!wifi_httpd_wanted()) {
+                ota_selfcheck(false);
                 mqtt_start();
             } else {
-                ESP_LOGW(TAG, "httpd not up after GOT_IP — retry, defer mqtt");
-                httpd_arm_retry(20);
+                /*
+                 * Always httpd before mqtt on GOT_IP. mqtt has its own start-retry
+                 * timer; httpd used to lose SoftAP-close / cold-boot races and leave
+                 * LAN Web dead while the cloud still looked online.
+                 */
+                if (!http_server_is_up()) {
+                    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+                    if (largest >= 7168) {
+                        http_server_start();
+                    } else {
+                        ESP_LOGW(TAG, "GOT_IP httpd deferred (largest_int=%u)",
+                                 (unsigned)largest);
+                    }
+                }
+                if (http_server_is_up()) {
+                    /* Confirm OTA once LAN web is up (covers headless / late IP). */
+                    ota_selfcheck(true);
+                }
+                if (s_softapUp) {
+                    /* SoftAP web first — mqtt_start pauses httpd; defer restore. */
+                    if (!http_server_is_up()) {
+                        httpd_arm_retry(20);
+                    }
+                    softap_arm_mqtt_defer();
+                } else if (http_server_is_up()) {
+                    mqtt_start();
+                } else {
+                    ESP_LOGW(TAG, "httpd not up after GOT_IP — retry, defer mqtt");
+                    httpd_arm_retry(20);
+                }
             }
         }
         sleep_on_sta_online();
@@ -960,7 +995,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
 
 static void wifi_bg_run_httpd_retry(void)
 {
-    if (wifi_ble_prov_busy()) {
+    if (wifi_ble_prov_busy() || !wifi_httpd_wanted()) {
         return;
     }
     if (s_httpdPausedForMqtt) {
@@ -1013,7 +1048,7 @@ static void httpd_retry_timer_cb(void *arg)
 
 static void wifi_bg_run_httpd_watchdog(void)
 {
-    if (wifi_ble_prov_busy()) {
+    if (wifi_ble_prov_busy() || !wifi_httpd_wanted()) {
         return;
     }
     if (s_softapOpening || s_softapClosing) {
@@ -1814,6 +1849,30 @@ bool wifi_softap_is_up(void)
     return s_softapUp;
 }
 
+bool wifi_httpd_wanted(void)
+{
+    return s_softapUp || cfg_lan_http_enabled();
+}
+
+uint32_t wifi_get_ap_ip_u32(void)
+{
+    if (!s_softapUp) {
+        return 0;
+    }
+    if (s_apNetif) {
+        esp_netif_ip_info_t ip = { 0 };
+        if (esp_netif_get_ip_info(s_apNetif, &ip) == ESP_OK && ip.ip.addr != 0) {
+            return ip.ip.addr;
+        }
+    }
+    return htonl(0xC0A80401U);
+}
+
+void wifi_httpd_sync_bg(void)
+{
+    wifi_bg_post(WIFI_BG_HTTPD_SYNC);
+}
+
 /**
  * Start BLE CT-Prov in-process. Stops SoftAP/httpd/mqtt first (XOR).
  */
@@ -1821,7 +1880,7 @@ static void ble_enter_restore(bool was_softap)
 {
     s_bleEntering = false;
     (void)wifi_driver_ensure();
-    if (!http_server_is_up()) {
+    if (wifi_httpd_wanted() && !http_server_is_up()) {
         http_server_start();
     }
     if (was_softap || cfg_softap_pending_get()) {
@@ -2036,7 +2095,7 @@ void wifi_ble_prov_close(void)
         return;
     }
     s_bleProvClosing = false;
-    if (!http_server_is_up()) {
+    if (wifi_httpd_wanted() && !http_server_is_up()) {
         size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
         ESP_LOGI(TAG, "BLE exit post-wifi httpd (largest_int=%u)",
                  (unsigned)largest);

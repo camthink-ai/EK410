@@ -94,7 +94,7 @@ static int wake_window_sec(void)
         sec = POWER_WAKE_SEC_MAX;
     }
     /* SoftAP/httpd failed → keep awake longer so MAIN/PAGE can still provision. */
-    if (!http_server_is_up() && sec < POWER_WAKE_SEC_MAX) {
+    if (wifi_httpd_wanted() && !http_server_is_up() && sec < POWER_WAKE_SEC_MAX) {
         sec = POWER_WAKE_SEC_MAX;
     }
     return sec;
@@ -269,6 +269,65 @@ static void sleep_go_task(void *arg)
         return;
     }
 
+    if (!s_wakeMainOnly && wifi_sta_is_connected() && !cfg_mqtt_host_empty()) {
+        /* app_epd_sleep_prepare() only waited for s_panelLock; let render_task()
+         * finish enqueueing its completion cmd_ack and clear s_displayBusy. */
+        for (int i = 0; i < 40 && app_epd_display_busy(); i++) {
+            if (sleep_entry_superseded() || prov_window_busy() || ota_busy()) {
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+    }
+
+    if (!s_wakeMainOnly && wifi_sta_is_connected() &&
+        !cfg_mqtt_host_empty() && mqtt_has_pending_ack()) {
+        ESP_LOGI(TAG, "waiting for pending MQTT cmd_ack before sleep");
+        if (!mqtt_is_started()) {
+            mqtt_restore_after_temp_stop();
+        } else if (!mqtt_is_connected()) {
+            mqtt_link_kick();
+        }
+        for (int i = 0; i < 50; i++) {
+            if (!mqtt_has_pending_ack() || sleep_entry_superseded() ||
+                prov_window_busy() || ota_busy() || !wifi_sta_is_connected()) {
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(200));
+        }
+        if (prov_window_busy()) {
+            ESP_LOGW(TAG, "provisioning came up during ACK wait — defer deep sleep");
+            evtlog_event("SLP", "defer — provisioning up");
+            ack_aborted("prov_busy");
+            app_epd_sleep_abort();
+            sleep_entry_clear();
+            sleep_kick();
+            vTaskDelete(NULL);
+            return;
+        }
+        if (ota_busy()) {
+            ESP_LOGW(TAG, "OTA started during ACK wait — defer deep sleep");
+            evtlog_event("SLP", "defer — ota busy after ack");
+            ack_aborted("ota_busy");
+            app_epd_sleep_abort();
+            sleep_entry_clear();
+            vTaskDelete(NULL);
+            return;
+        }
+        if (sleep_entry_superseded()) {
+            ESP_LOGW(TAG, "sleep policy changed during ACK wait — defer");
+            evtlog_event("SLP", "defer — policy changed");
+            ack_aborted("policy_changed");
+            app_epd_sleep_abort();
+            sleep_entry_clear();
+            if (!prov_window_busy()) {
+                sleep_arm_from_config();
+            }
+            vTaskDelete(NULL);
+            return;
+        }
+    }
+
     evtlog_event("SLP", "deep sleep mode=%s timed=%d main_only=%d",
                  s_wakeMainOnly ? "power_off" : power_mode_str(p.mode),
                  timed ? 1 : 0, s_wakeMainOnly ? 1 : 0);
@@ -283,6 +342,8 @@ static void sleep_go_task(void *arg)
              * if this entry aborts, put the flag back. */
             preview_was_due = mqtt_preview_due_take();
             mqtt_publish_telemetry();
+            /* Allow flushed completion cmd_ack / telemetry frames to drain onto TCP/TLS. */
+            vTaskDelay(pdMS_TO_TICKS(400));
         }
         /* Longer budget: large preview publish can hold the client mutex. */
         if (mqtt_stop_wait(10000) != 0) {
@@ -358,7 +419,7 @@ static void sleep_go_task(void *arg)
             if (config_has_wifi()) {
                 (void)wifi_sta_reconnect_saved(0);
             }
-            if (!http_server_is_up()) {
+            if (wifi_httpd_wanted() && !http_server_is_up()) {
                 http_server_start();
             }
             if (wifi_sta_is_connected()) {

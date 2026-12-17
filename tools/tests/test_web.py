@@ -55,6 +55,19 @@ def main():
         missing = sorted(k for k in used if "." in k and k not in zh)
         check("every key the page uses is defined", not missing, "missing: %s" % missing[:8])
 
+    check("html lang attribute defaults to en", '<html lang="en">' in src)
+    check(
+        "js lang state defaults to en",
+        bool(re.search(r"let\s+lang\s*=.*['\"]en['\"]\s*;", src)),
+    )
+    body = src[:src.rfind("<script>")]
+    body = re.sub(r"<style>.*?</style>", "", body, flags=re.S)
+    body = re.sub(r"<script>.*?</script>", "", body, flags=re.S)
+    body = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+    body = re.sub(r'<button\b[^>]*\bdata-lang="zh"[^>]*>中文</button>', "", body)
+    cjk_lines = [l.strip() for l in body.splitlines() if re.search(r"[\u4e00-\u9fff]", l)]
+    check("static HTML markup has no untranslated Chinese", not cjk_lines, "found: %s" % cjk_lines[:3])
+
     node = subprocess.run(["node", "--version"], capture_output=True, text=True)
     if node.returncode != 0:
         print("  node not found - script syntax check skipped")

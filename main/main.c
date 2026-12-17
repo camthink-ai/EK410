@@ -159,7 +159,9 @@ void app_main(void)
      * forcing httpd here yields ESP_ERR_HTTPD_TASK and leaves largest_int
      * too small for the later GOT_IP mqtt start (phy NO_MEM abort). Defer
      * to GOT_IP / httpd watchdog when STA is still joining. */
-    if (online || !hasWifi) {
+    if (!wifi_httpd_wanted()) {
+        ESP_LOGI(TAG, "LAN HTTP disabled — skip boot httpd");
+    } else if (online || !hasWifi) {
         http_server_start();
         if (!http_server_is_up()) {
             vTaskDelay(pdMS_TO_TICKS(300));

@@ -67,7 +67,11 @@ int app_epd_canvas_async(const canvas_t *cv, const char *mqtt_ack_cmd);
  * Returns 0 on success. */
 int canvas_fill_setup_screen(canvas_t *cv, const char *ssid);
 
-/* Multiline UTF-8 text screen (ASCII 8x16 + GB2312 16x16).
+/* Boot/status layout: centered title + body lines. Returns 0 on success. */
+int canvas_fill_boot_screen(canvas_t *cv, const char *title,
+                            const char *const *lines, int line_count);
+
+/* Multiline UTF-8 text screen (Inter proportional Latin + GB2312 16x16).
  * Short copy is centered; dense/long paragraphs use top-left fill. */
 int canvas_fill_text_screen(canvas_t *cv, const char *const *lines, int line_count,
                             unsigned char fg, unsigned char bg, int scale);

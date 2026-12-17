@@ -39,17 +39,20 @@
 #include <stdlib.h>
 #include <stdbool.h>
 #include <unistd.h>
+#include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_http_server.h"
 #include "esp_heap_caps.h"
 #include "cJSON.h"
 
 #include "http.h"
+#include "http_auth.h"
 #include "json_guard.h"
 #include "config.h"
 #include "wifi.h"
@@ -72,9 +75,11 @@ static void softap_touch(void)
     wifi_softap_touch();
 }
 
-static esp_err_t send_json(httpd_req_t *req, const char *str)
+static esp_err_t send_json_opts(httpd_req_t *req, const char *str, bool touch)
 {
-    softap_touch();
+    if (touch) {
+        softap_touch();
+    }
     /* cJSON_Print returns NULL on OOM — never strlen(NULL). */
     if (!str) {
         str = "{\"code\":1,\"msg\":\"out of memory\"}";
@@ -83,19 +88,34 @@ static esp_err_t send_json(httpd_req_t *req, const char *str)
     return httpd_resp_sendstr(req, str);
 }
 
-static esp_err_t send_err(httpd_req_t *req, const char *msg)
+static esp_err_t send_json(httpd_req_t *req, const char *str)
+{
+    return send_json_opts(req, str, true);
+}
+
+static esp_err_t send_err_opts(httpd_req_t *req, const char *msg, bool touch)
 {
     cJSON *obj = cJSON_CreateObject();
     if (!obj) {
-        return send_json(req, "{\"code\":1,\"msg\":\"error\"}");
+        return send_json_opts(req, "{\"code\":1,\"msg\":\"error\"}", touch);
     }
     cJSON_AddNumberToObject(obj, "code", 1);
     cJSON_AddStringToObject(obj, "msg", msg ? msg : "error");
     char *str = cJSON_PrintUnformatted(obj);
     cJSON_Delete(obj);
-    esp_err_t res = send_json(req, str ? str : "{\"code\":1,\"msg\":\"error\"}");
+    esp_err_t res = send_json_opts(req, str ? str : "{\"code\":1,\"msg\":\"error\"}", touch);
     cJSON_free(str);
     return res;
+}
+
+static esp_err_t send_err(httpd_req_t *req, const char *msg)
+{
+    return send_err_opts(req, msg, true);
+}
+
+static esp_err_t send_err_notouch(httpd_req_t *req, const char *msg)
+{
+    return send_err_opts(req, msg, false);
 }
 
 static char *read_body(httpd_req_t *req);
@@ -199,6 +219,8 @@ static esp_err_t get_dev_info_handle(httpd_req_t *req)
     cJSON_AddBoolToObject(obj, "httpServerUp", http_server_is_up());
     cJSON_AddBoolToObject(obj, "softapUp", wifi_softap_is_up());
     cJSON_AddBoolToObject(obj, "bleProvUp", wifi_ble_prov_is_up());
+    cJSON_AddBoolToObject(obj, "authConfigured", cfg_auth_configured());
+    cJSON_AddBoolToObject(obj, "lanHttpEnabled", cfg_lan_http_enabled());
     /* Single image always includes NimBLE CT-Prov (XOR with SoftAP). */
     cJSON_AddBoolToObject(obj, "bleSkuAvailable", true);
     {
@@ -755,6 +777,7 @@ typedef enum {
     HTTP_PROV_AP_OPEN,
     HTTP_PROV_BLE_OPEN,
     HTTP_PROV_BLE_CLOSE,
+    HTTP_PROV_HTTPD_SYNC,
 } http_prov_action_t;
 
 static esp_timer_handle_t s_provActionTimer;
@@ -774,6 +797,9 @@ static void http_prov_action_dispatch(http_prov_action_t kind)
         break;
     case HTTP_PROV_BLE_CLOSE:
         wifi_ble_prov_close_bg();
+        break;
+    case HTTP_PROV_HTTPD_SYNC:
+        wifi_httpd_sync_bg();
         break;
     default:
         break;
@@ -1757,8 +1783,300 @@ static esp_err_t get_root_handler(httpd_req_t *req)
 
 /* ---------- registration ---------- */
 
+static http_auth_rl_t s_authRl;
+static portMUX_TYPE s_authRlMux = portMUX_INITIALIZER_UNLOCKED;
+
+static bool http_req_is_softap(httpd_req_t *req)
+{
+    if (!req || !wifi_softap_is_up()) {
+        return false;
+    }
+    uint32_t ap_ip = wifi_get_ap_ip_u32();
+    if (ap_ip == 0) {
+        return false;
+    }
+    int fd = httpd_req_to_sockfd(req);
+    if (fd < 0) {
+        return false;
+    }
+    struct sockaddr_storage ss = { 0 };
+    socklen_t slen = sizeof(ss);
+    if (getsockname(fd, (struct sockaddr *)&ss, &slen) != 0) {
+        return false;
+    }
+    uint32_t local_ip = 0;
+    if (ss.ss_family == AF_INET) {
+        const struct sockaddr_in *s4 = (const struct sockaddr_in *)&ss;
+        local_ip = s4->sin_addr.s_addr;
+    } else if (ss.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)&ss;
+        static const uint8_t v4mapped[12] = {
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff
+        };
+        if (memcmp(s6->sin6_addr.s6_addr, v4mapped, 12) == 0) {
+            memcpy(&local_ip, s6->sin6_addr.s6_addr + 12, 4);
+        }
+    }
+    return local_ip != 0 && local_ip == ap_ip;
+}
+
+static __attribute__((noinline)) bool http_verify_req_basic(httpd_req_t *req, bool *hdr_present_out)
+{
+    if (hdr_present_out) {
+        *hdr_present_out = false;
+    }
+    size_t hlen = httpd_req_get_hdr_value_len(req, "Authorization");
+    if (hlen == 0) {
+        return false;
+    }
+    if (hdr_present_out) {
+        *hdr_present_out = true;
+    }
+    char hdr[192];
+    if (hlen >= sizeof(hdr)) {
+        return false;
+    }
+    if (httpd_req_get_hdr_value_str(req, "Authorization", hdr, sizeof(hdr)) != ESP_OK) {
+        return false;
+    }
+    char u[HTTP_AUTH_USER_MAX + 2];
+    char p[HTTP_AUTH_PASS_MAX + 2];
+    bool parsed = http_auth_parse_basic(hdr, u, sizeof(u), p, sizeof(p));
+    memset(hdr, 0, sizeof(hdr));
+    if (!parsed) {
+        return false;
+    }
+    securityAttr_t sec;
+    cfg_get_security_attr(&sec);
+    bool ok = sec.authConfigured &&
+              http_auth_verify_credentials(sec.username, sec.salt, sec.hash, u, p);
+    memset(u, 0, sizeof(u));
+    memset(p, 0, sizeof(p));
+    memset(&sec, 0, sizeof(sec));
+    return ok;
+}
+
+static esp_err_t get_auth_status_handle(httpd_req_t *req)
+{
+    bool configured = cfg_auth_configured();
+    bool softap = http_req_is_softap(req);
+    bool lan_on = cfg_lan_http_enabled();
+    int64_t now = esp_timer_get_time() / 1000000LL;
+    portENTER_CRITICAL(&s_authRlMux);
+    bool locked = configured && http_auth_rl_is_locked(&s_authRl, now);
+    portEXIT_CRITICAL(&s_authRlMux);
+
+    bool authed = false;
+    if (configured && !locked && (softap || lan_on)) {
+        authed = http_verify_req_basic(req, NULL);
+    }
+
+    cJSON *obj = cJSON_CreateObject();
+    if (!obj) {
+        return send_err_opts(req, "oom", softap);
+    }
+    cJSON_AddBoolToObject(obj, "configured", configured);
+    cJSON_AddBoolToObject(obj, "authenticated", authed);
+    cJSON_AddBoolToObject(obj, "softap", softap);
+    cJSON_AddBoolToObject(obj, "lanHttpEnabled", lan_on);
+    cJSON_AddBoolToObject(obj, "rateLimited", locked);
+    if (configured && authed) {
+        securityAttr_t sec;
+        cfg_get_security_attr(&sec);
+        cJSON_AddStringToObject(obj, "username", sec.username);
+        memset(&sec, 0, sizeof(sec));
+    }
+    char *str = cJSON_PrintUnformatted(obj);
+    esp_err_t res = send_json_opts(req, str, softap);
+    cJSON_free(str);
+    cJSON_Delete(obj);
+    return res;
+}
+
+static __attribute__((noinline)) bool verify_current_auth_pass(const char *cand_pass)
+{
+    securityAttr_t sec;
+    cfg_get_security_attr(&sec);
+    bool ok = sec.authConfigured &&
+              http_auth_verify_credentials(sec.username, sec.salt, sec.hash,
+                                           sec.username, cand_pass);
+    memset(&sec, 0, sizeof(sec));
+    return ok;
+}
+
+static esp_err_t set_auth_handle(httpd_req_t *req)
+{
+    const bool configured = cfg_auth_configured();
+    if (!configured && !http_req_is_softap(req)) {
+        httpd_resp_set_status(req, "403 Forbidden");
+        return send_err(req, "auth setup required on SoftAP");
+    }
+    char *body = read_body(req);
+    if (!body) {
+        return send_err(req, "bad body");
+    }
+    cJSON *root = json_guard_parse(body);
+    free(body);
+    if (!root) {
+        return send_err(req, "bad json");
+    }
+
+    cJSON *ju = cJSON_GetObjectItem(root, "username");
+    cJSON *jp = cJSON_GetObjectItem(root, "password");
+    cJSON *jc = cJSON_GetObjectItem(root, "currentPassword");
+    if (!cJSON_IsString(jp) || !http_auth_valid_password(jp->valuestring)) {
+        cJSON_Delete(root);
+        return send_err(req, "password must be 8-64 printable ASCII chars");
+    }
+
+    if (configured) {
+        if (!cJSON_IsString(jc) || !jc->valuestring[0]) {
+            cJSON_Delete(root);
+            return send_err(req, "currentPassword required");
+        }
+        int64_t now = esp_timer_get_time() / 1000000LL;
+        portENTER_CRITICAL(&s_authRlMux);
+        bool locked = http_auth_rl_is_locked(&s_authRl, now);
+        portEXIT_CRITICAL(&s_authRlMux);
+        if (locked) {
+            cJSON_Delete(root);
+            httpd_resp_set_status(req, "429 Too Many Requests");
+            return send_err(req, "too many auth failures, retry later");
+        }
+        if (!verify_current_auth_pass(jc->valuestring)) {
+            portENTER_CRITICAL(&s_authRlMux);
+            http_auth_rl_note_fail(&s_authRl, now);
+            portEXIT_CRITICAL(&s_authRlMux);
+            cJSON_Delete(root);
+            httpd_resp_set_status(req, "403 Forbidden");
+            return send_err(req, "invalid current password");
+        }
+    }
+
+    char user[HTTP_AUTH_USER_MAX + 2];
+    if (cJSON_IsString(ju) && ju->valuestring[0] != '\0') {
+        if (!http_auth_valid_username(ju->valuestring)) {
+            cJSON_Delete(root);
+            return send_err(req, "invalid username (1-32 ASCII, no spaces or ':')");
+        }
+        strlcpy(user, ju->valuestring, sizeof(user));
+    } else if (configured) {
+        securityAttr_t sec;
+        cfg_get_security_attr(&sec);
+        strlcpy(user, sec.username, sizeof(user));
+        memset(&sec, 0, sizeof(sec));
+    } else {
+        strlcpy(user, "admin", sizeof(user));
+    }
+
+    uint8_t salt[HTTP_AUTH_SALT_LEN];
+    uint8_t hash[HTTP_AUTH_HASH_LEN];
+    esp_fill_random(salt, sizeof(salt));
+    http_auth_hash_password(salt, jp->valuestring, hash);
+    cJSON_Delete(root);
+
+    esp_err_t err = cfg_set_auth_credentials(user, salt, hash);
+    memset(salt, 0, sizeof(salt));
+    memset(hash, 0, sizeof(hash));
+    if (err != ESP_OK) {
+        return send_err(req, "auth save failed");
+    }
+
+    portENTER_CRITICAL(&s_authRlMux);
+    http_auth_rl_reset(&s_authRl);
+    portEXIT_CRITICAL(&s_authRlMux);
+    evtlog_event("AUTH", "credentials updated user=%s", user);
+
+    cJSON *resp = cJSON_CreateObject();
+    if (!resp) {
+        return send_json(req, "{\"code\":0,\"msg\":\"ok\"}");
+    }
+    cJSON_AddNumberToObject(resp, "code", 0);
+    cJSON_AddStringToObject(resp, "msg", "ok");
+    cJSON_AddStringToObject(resp, "username", user);
+    char *str = cJSON_PrintUnformatted(resp);
+    esp_err_t res = send_json(req, str);
+    cJSON_free(str);
+    cJSON_Delete(resp);
+    return res;
+}
+
+static esp_err_t get_security_param_handle(httpd_req_t *req)
+{
+    securityAttr_t sec;
+    cfg_get_security_attr(&sec);
+    cJSON *obj = cJSON_CreateObject();
+    if (!obj) {
+        memset(&sec, 0, sizeof(sec));
+        return send_err(req, "oom");
+    }
+    cJSON_AddBoolToObject(obj, "authConfigured", sec.authConfigured);
+    cJSON_AddStringToObject(obj, "username", sec.authConfigured ? sec.username : "");
+    cJSON_AddBoolToObject(obj, "lanHttpEnabled", sec.lanHttpEnabled);
+    cJSON_AddBoolToObject(obj, "softap", http_req_is_softap(req));
+    memset(&sec, 0, sizeof(sec));
+    char *str = cJSON_PrintUnformatted(obj);
+    esp_err_t res = send_json(req, str);
+    cJSON_free(str);
+    cJSON_Delete(obj);
+    return res;
+}
+
+static esp_err_t set_security_param_handle(httpd_req_t *req)
+{
+    char *body = read_body(req);
+    if (!body) {
+        return send_err(req, "bad body");
+    }
+    cJSON *root = json_guard_parse(body);
+    free(body);
+    if (!root) {
+        return send_err(req, "bad json");
+    }
+    cJSON *jl = cJSON_GetObjectItem(root, "lanHttpEnabled");
+    if (!cJSON_IsBool(jl)) {
+        cJSON_Delete(root);
+        return send_err(req, "missing lanHttpEnabled");
+    }
+    bool en = cJSON_IsTrue(jl);
+    cJSON_Delete(root);
+
+    if (cfg_set_lan_http_enabled(en) != ESP_OK) {
+        return send_err(req, "security save failed");
+    }
+    evtlog_event("AUTH", "lanHttpEnabled=%d", en ? 1 : 0);
+
+    bool softap_up = wifi_softap_is_up();
+    bool stop_now = !en && !softap_up;
+    cJSON *resp = cJSON_CreateObject();
+    if (!resp) {
+        esp_err_t r = send_json(req, "{\"code\":0,\"msg\":\"ok\"}");
+        if (stop_now) {
+            http_schedule_prov_action(HTTP_PROV_HTTPD_SYNC, 300);
+        }
+        return r;
+    }
+    cJSON_AddNumberToObject(resp, "code", 0);
+    cJSON_AddStringToObject(resp, "msg", "ok");
+    cJSON_AddBoolToObject(resp, "lanHttpEnabled", en);
+    cJSON_AddBoolToObject(resp, "deferred", !en && softap_up);
+    char *str = cJSON_PrintUnformatted(resp);
+    esp_err_t res = send_json(req, str);
+    cJSON_free(str);
+    cJSON_Delete(resp);
+
+    if (stop_now) {
+        http_schedule_prov_action(HTTP_PROV_HTTPD_SYNC, 300);
+    }
+    return res;
+}
+
 static const httpd_uri_t g_handlers[] = {
     { .uri = "/", .method = HTTP_GET, .handler = get_root_handler },
+    { .uri = "/api/v1/system/authStatus", .method = HTTP_GET, .handler = get_auth_status_handle },
+    { .uri = "/api/v1/system/setAuth", .method = HTTP_POST, .handler = set_auth_handle },
+    { .uri = "/api/v1/system/getSecurityParam", .method = HTTP_GET, .handler = get_security_param_handle },
+    { .uri = "/api/v1/system/setSecurityParam", .method = HTTP_POST, .handler = set_security_param_handle },
     { .uri = "/api/v1/system/getDevInfo", .method = HTTP_GET, .handler = get_dev_info_handle },
     { .uri = "/api/v1/system/getDiag", .method = HTTP_GET, .handler = get_diag_handle },
     { .uri = "/api/v1/system/setDevInfo", .method = HTTP_POST, .handler = set_dev_info_handle },
@@ -1937,12 +2255,68 @@ static void http_on_close(httpd_handle_t hd, int sockfd)
     }
 }
 
+static http_auth_decision_t enforce_http_auth(httpd_req_t *req, const char *uri)
+{
+    bool is_softap = http_req_is_softap(req);
+    bool configured = cfg_auth_configured();
+    bool lan_on = cfg_lan_http_enabled();
+    bool is_root = uri && uri[0] == '/' && (uri[1] == '\0' || uri[1] == '?');
+    bool skip_verify = is_root || (!is_softap && !lan_on);
+    bool locked = false;
+    bool creds_valid = false;
+    bool hdr_present = false;
+    int64_t now = esp_timer_get_time() / 1000000LL;
+
+    if (configured && !skip_verify) {
+        portENTER_CRITICAL(&s_authRlMux);
+        locked = http_auth_rl_is_locked(&s_authRl, now);
+        portEXIT_CRITICAL(&s_authRlMux);
+        if (!locked) {
+            creds_valid = http_verify_req_basic(req, &hdr_present);
+            portENTER_CRITICAL(&s_authRlMux);
+            if (creds_valid) {
+                http_auth_rl_reset(&s_authRl);
+            } else if (hdr_present) {
+                http_auth_rl_note_fail(&s_authRl, now);
+            }
+            portEXIT_CRITICAL(&s_authRlMux);
+        }
+    }
+    return http_auth_decide(uri, is_softap, configured, lan_on, creds_valid, locked);
+}
+
+static esp_err_t send_auth_denial(httpd_req_t *req, http_auth_decision_t decision)
+{
+    switch (decision) {
+    case HTTP_AUTH_DENY_SETUP_REQUIRED:
+        httpd_resp_set_status(req, "403 Forbidden");
+        return send_err_notouch(req, "auth setup required on SoftAP");
+    case HTTP_AUTH_DENY_LAN_DISABLED:
+        httpd_resp_set_status(req, "403 Forbidden");
+        return send_err_notouch(req, "LAN HTTP disabled");
+    case HTTP_AUTH_DENY_RATE_LIMITED:
+        httpd_resp_set_status(req, "429 Too Many Requests");
+        return send_err_notouch(req, "too many auth failures, retry later");
+    case HTTP_AUTH_DENY_UNAUTHORIZED:
+    default:
+        /* Omit WWW-Authenticate so browsers render our SPA login form instead of a native popup. */
+        httpd_resp_set_status(req, "401 Unauthorized");
+        return send_err_notouch(req, "unauthorized");
+    }
+}
+
 static esp_err_t http_dispatch_wrapper(httpd_req_t *req)
 {
     const httpd_uri_t *orig = (const httpd_uri_t *)req->user_ctx;
     s_httpActive++;
     wifi_radio_awake_kick();
-    esp_err_t res = (orig && orig->handler) ? orig->handler(req) : ESP_FAIL;
+    esp_err_t res = ESP_OK;
+    http_auth_decision_t auth = enforce_http_auth(req, orig ? orig->uri : req->uri);
+    if (auth != HTTP_AUTH_ALLOW) {
+        res = send_auth_denial(req, auth);
+    } else {
+        res = (orig && orig->handler) ? orig->handler(req) : ESP_FAIL;
+    }
     if (s_httpActive > 0) {
         s_httpActive--;
     }

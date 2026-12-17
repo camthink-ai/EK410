@@ -229,6 +229,35 @@ def main():
     check("epd_url_frame failure skips last_frame replay when panel was untouched",
           "s_urlTouchedPanel = true" in url_frame_src and "!s_urlTouchedPanel" in render_src)
 
+    # 16. v1.3.15 invariants: offline completion cmd_ack queue + HTTP auth & LAN HTTP gating
+    check("mqtt_publish_cmd_ack queues offline completions",
+          "mqtt_ack_q_push(" in fn_body(mqtt_c, r"void\s+mqtt_publish_cmd_ack\s*\("))
+    check("mqtt_event_handler flushes pending ACKs on connect",
+          "mqtt_flush_pending_acks()" in fn_body(mqtt_c, r"static\s+void\s+mqtt_event_handler\s*\("))
+    check("render_task kicks/restores MQTT after clearing s_displayBusy",
+          0 < render_src.find("s_displayBusy = false") < render_src.find("mqtt_restore_after_temp_stop"))
+    check("sleep_go_task waits for mqtt_has_pending_ack before stopping Wi-Fi",
+          0 < go_fn.find("mqtt_has_pending_ack()") < go_fn.find("esp_wifi_stop()"))
+    check("http_dispatch_wrapper enforces http_auth_decide",
+          "enforce_http_auth(" in fn_body(http_c, r"static\s+esp_err_t\s+http_dispatch_wrapper\s*\(") and
+          "getsockname(" in fn_body(http_c, r"static\s+bool\s+http_req_is_softap\s*\("))
+    check("wifi.c GOT_IP skips httpd and calls ota_selfcheck(false)+mqtt_start when !wifi_httpd_wanted",
+          "wifi_httpd_wanted()" in fn_body(wifi_c, r"static\s+void\s+wifi_event_handler\s*\(") and
+          "ota_selfcheck(false)" in fn_body(wifi_c, r"static\s+void\s+wifi_event_handler\s*\("))
+    check("wake_window_sec gates 600s stretch on wifi_httpd_wanted",
+          "wifi_httpd_wanted()" in fn_body(sleep_c, r"static\s+int\s+wake_window_sec\s*\("))
+
+    # 17. BLE CT-Prov uses distinct model_code 0x04 and non-bonding LE Secure Connections
+    check("ct_prov.h defines EK410 model_code 0x04",
+          re.search(r"#define\s+CT_PROV_MODEL_CODE\s+0x04\b", read("main/ct_prov.h")) is not None)
+    ble_start = fn_body(ct_ble_c, r"esp_err_t\s+ct_prov_ble_start\s*\(")
+    check("ct_prov_ble_start uses non-bonding SC with zero key dist and clears legacy bonds",
+          "sm_bonding = 0" in ble_start and
+          "sm_sc = 1" in ble_start and
+          "sm_our_key_dist = 0" in ble_start and
+          "sm_their_key_dist = 0" in ble_start and
+          "ble_store_clear()" in ble_start)
+
     if failed:
         print("FAIL " + ", ".join(failed))
         print(f"RESULT: fail - {len(failed)}/{checks} firmware invariants broken")

@@ -13,6 +13,7 @@
 #define __WIFI_H__
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -64,6 +65,12 @@ void wifi_softap_open_bg(void);
 void wifi_softap_close_bg(void);
 void wifi_ble_prov_open_bg(void);
 void wifi_ble_prov_close_bg(void);
+/** True when port 80 HTTP should be running (SoftAP active or LAN HTTP enabled). */
+bool wifi_httpd_wanted(void);
+/** Current SoftAP IPv4 address in network byte order (0 when SoftAP is down). */
+uint32_t wifi_get_ap_ip_u32(void);
+/** Sync running httpd state against wifi_httpd_wanted() on wifi_bg. */
+void wifi_httpd_sync_bg(void);
 
 /**
  * On-demand BLE CT-Prov window (PAGE hold). Mutually exclusive with SoftAP

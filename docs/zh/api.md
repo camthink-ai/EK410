@@ -6,7 +6,10 @@
 
 多数接口直接返回 JSON 对象；错误形如 `{"code":1,"msg":"..."}`。
 
-**接口没有鉴权**：以下所有接口对能访问到设备的任何终端开放（热点与局域网相同），见 [安全说明](security.md)。
+**鉴权与局域网开关（v1.3.15+）**：
+- 首次初始化管理员账号密码（`POST /api/v1/system/setAuth`）仅允许在物理 SoftAP（`192.168.4.1`）网卡调用。未设密前，STA 局域网业务接口一律返回 `403`；SoftAP 下放行 `authStatus`、`setAuth`、`ctprov`、`getDevInfo` 与产线 `setFactoryInfo`。
+- 设密后，除 `GET /`、`GET /api/v1/system/authStatus` 与 SoftAP 下的 `POST /api/v1/ctprov` 外，其余接口均需携带 `Authorization: Basic <base64(user:password)>`；连续失败 5 次触发 10 秒 `429` 冷却。
+- `lanHttpEnabled`（默认 `true`）控制是否在 STA 局域网开放 HTTP；设为 `false` 时仅在物理开启 SoftAP 期间提供 HTTP 服务。详见 [安全说明](security.md)。
 
 限制：JSON 请求体 ≤ 16 KB、嵌套 ≤ 8 层（超限在解析前直接拒绝）；CT-Prov 请求体 ≤ 4 KB。
 
@@ -18,7 +21,11 @@
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/v1/system/getDevInfo` | `devName`、`devMac`、`deviceId`、**`sn` / `hwVer` / `hwModel` / `country`**（产线烧录；未写入时为空串）、`fwVersion`、`ip`、`wifiConnected`、`wifiState`、`mqttConnected`、`mqttStarted`、`mqttReason`、`mqttLastError`、`httpServerUp`、`softapUp`、`bleProvUp`、`softApSsid`（热点开启时另有 `softApPass`）、`provisioned`、`panelOk`、`displayBusy`、`powerMode`、`sleepMin`、`wakeSec`、`uptime_s`、`batterySense` / `batteryMv` / `batteryPercent`、`otaPartition`、`otaPendingVerify`，以及 **`otaState`**（`idle` \| `running` \| `failed`）与失败后的 `otaError` |
+| GET | `/api/v1/system/authStatus` | 开放状态探测：`{configured,authenticated,softap,lanHttpEnabled,rateLimited,username?}`（仅认证通过时返回 `username`） |
+| POST | `/api/v1/system/setAuth` | 首次初始化（仅 SoftAP）或修改账号密码：`{username?,password,currentPassword?}`（密码 8–64 位可打印 ASCII；用户名 1–32 位，不含空格与 `:`） |
+| GET | `/api/v1/system/getSecurityParam` | `{authConfigured,username,lanHttpEnabled,softap}` |
+| POST | `/api/v1/system/setSecurityParam` | `{lanHttpEnabled}` — 开启/关闭 STA 局域网 HTTP（SoftAP 期间关闭会顺延到关闭热点后生效） |
+| GET | `/api/v1/system/getDevInfo` | `devName`、`devMac`、`deviceId`、**`sn` / `hwVer` / `hwModel` / `country`**（产线烧录；未写入时为空串）、`fwVersion`、`ip`、`wifiConnected`、`wifiState`、`mqttConnected`、`mqttStarted`、`mqttReason`、`mqttLastError`、`httpServerUp`、`softapUp`、`bleProvUp`、`authConfigured`、`lanHttpEnabled`、`softApSsid`（热点开启时另有 `softApPass`）、`provisioned`、`panelOk`、`displayBusy`、`powerMode`、`sleepMin`、`wakeSec`、`uptime_s`、`batterySense` / `batteryMv` / `batteryPercent`、`otaPartition`、`otaPendingVerify`，以及 **`otaState`**（`idle` \| `running` \| `failed`）与失败后的 `otaError` |
 | GET | `/api/v1/system/getDiag` | 按需读取的现场诊断（上机验证用）：`heap`（`free`、`minFree`、`freeInt`、`minFreeInt`、`largestInt`、`freeSpiram`、`largestSpiram`，单位字节）和 `stackMin`（各常驻任务历史上最小剩余栈，字节） |
 | POST | `/api/v1/system/setDevInfo` | `{devName}`，UTF‑8 编码 1..32 字节；超长返回错误（`devName too long (max 32 bytes)`） |
 | POST | `/api/v1/system/setFactoryInfo` | 产线写入 NVS 命名空间 `factory`（`setDevFactory` 不清）：`{sn?,hwVer?,hwModel?,country?,overwrite?}`。四个字符串至少填一个；可打印 ASCII、无空格；长度分别 ≤ 32 / 16 / 24 / 8。`sn` 只写一次——改写需 `overwrite:true` **且** SoftAP 已开 |
@@ -81,4 +88,4 @@
 
 - 设备类型 `ek410_Eink`，Client ID `ek410-{deviceId}`
 - Topic：`device/ek410_Eink/{deviceId}/uplink|downlink`
-- 下行（`{"cmd":"...","params":{...}}`）：`ping` / `heartbeat`、`clear`、`render_text`、`render_canvas`、`display_url`、`reboot`、`sleep_now` / `sleep`、`set_power`。刷屏类指令先回 `queued`，完成后再回 `cmd_ack`；休眠无法开始时会补发 `error` 的 `cmd_ack`。
+- 下行（`{"cmd":"...","params":{...}}`）：`ping` / `heartbeat`、`clear`、`render_text`、`render_canvas`、`display_url`、`reboot`、`sleep_now` / `sleep`、`set_power`、`set_security`（`{"lanHttpEnabled":bool}`）。刷屏类指令先回 `queued`，刷新完成重连后补发最终 `cmd_ack`（`ok`/`displayed` 或 `error`）；休眠无法开始时会补发 `error` 的 `cmd_ack`。

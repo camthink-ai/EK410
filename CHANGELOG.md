@@ -11,6 +11,54 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versioning follo
 ## [Unreleased]
 
 
+## [1.3.15] — 2026-12-17
+
+### Added
+
+- **First-time SoftAP credential initialization & HTTP Basic Auth (`http_auth`).**
+  - No universal default password is shipped: before credentials are set, `POST /api/v1/system/setAuth` is restricted to the physical SoftAP interface (`192.168.4.1`, verified via dual-stack `getsockname()`), while STA/LAN business routes return `403`. SoftAP continues to permit `authStatus`, `setAuth`, `/api/v1/ctprov` (NeoLinker compatibility), `getDevInfo`, and line `setFactoryInfo`.
+  - Credentials are stored in `epcfg` NVS as `username` + 16-byte random salt + SHA-256 hash and cached in RAM; once configured, HTTP routes (except `/`, `authStatus`, and SoftAP `ctprov`) require stateless `Authorization: Basic` with constant-time verification and a 10 s `429` lockout after 5 consecutive failures. Physical factory reset (`MAIN+PAGE` 6 s / `BOOT`) clears credentials.
+- **Toggleable STA/LAN HTTP interface (`lanHttpEnabled`).**
+  - Added `GET /api/v1/system/getSecurityParam`, `POST /api/v1/system/setSecurityParam`, MQTT downlink `set_security` (`{"lanHttpEnabled":bool}`), and `lanHttpEnabled` / `authConfigured` fields on `getDevInfo` and MQTT telemetry.
+  - When `lanHttpEnabled` is `false`, port 80 `httpd` runs only during physical SoftAP windows; `wifi_httpd_wanted()` gates all `httpd` start/resume/retry/watchdog paths, `IP_EVENT_STA_GOT_IP` calls `ota_selfcheck(false)` + `mqtt_start()` directly, and `sleep.c` `wake_window_sec()` does not stretch the wake window to 600 s.
+- **Web console auth gate, Security card & English-first defaults.**
+  - Embedded SPA (`main/www/index.html`) probes `authStatus` on boot to guide SoftAP first-time setup, STA setup-required notice, LAN-disabled notice, or login; attaches `Authorization: Basic` across all fetch/XHR calls (including `fetch` + Blob `eventLog` download) and adds a System → Security card.
+  - Replaced all static HTML Chinese defaults with `I18N.en`, put `English | 中文` selector order first, tightened `lang` fallback to `'en'`, ran `applyI18n()` before `checkAuthAndBoot()`, and added untranslated-CJK checks in `tools/tests/test_web.py`.
+- **Host tests.** Added `mqtt_ack_q` (25 checks) and `http_auth` (46 checks) C unit suites, English-default checks in `test_web.py`, and 9 new checks (67 total) in `tools/tests/test_firmware_invariants.py`.
+
+### Changed
+
+- **Proportional Inter Medium Latin typography & Western European charset (`font_latin`).**
+  - Replaced the 8×16 monospace ASCII bitmap (`font8x16.h` / `tools/gen_font.py`, Noto Sans Mono) with proportional **Inter Medium** (SIL OFL 1.1) via `tools/gen_font_latin.py` → `main/font_latin.{h,c}` (204 glyphs: ASCII `0x20..0x7E`, Latin-1 Supplement `0xA0..0xFF` excluding soft hyphen, plus `€ – — ‘ ’ “ ” • … ™ ← ↑ → ↓`).
+  - Hybrid Flash-resident renderer (`0 B` RAM): 4 native hinted 1-bit bitmap tiers for `scale = 1..4` (16–64 px) and an 8-bit SDF bilinear tier for `scale = 5..13` (80–208 px), preserving `16 * scale` line height and mixed CJK (`font_hz16`) baseline alignment.
+  - Updated `canvas.c` (`text_cell_t`, word-wrap, SoftAP setup layout) and `app_epd.c` (`epd_boot_screen` routed via `canvas_fill_boot_screen()`), synced the Web console canvas preview (`Inter`, 500 weight) and symbol preservation in `main/www/index.html` → `main/www_html.h`, and expanded `tools/tests/test_fonts.py` and `tools/tests/test_canvas.c`.
+
+### Fixed
+
+- **BLE CT-Prov model code collision & pairing out-of-sync errors.**
+  - Changed `CT_PROV_MODEL_CODE` in `main/ct_prov.h` from `0x03` (colliding with NE503) to `0x04`.
+  - Switched `ct_prov_ble_start()` to non-bonding ephemeral LE Secure Connections (`sm_bonding = 0`, `sm_sc = 1`, zero key distribution) and cleared legacy `nimble_bond` records via `ble_store_clear()` while keeping GATT read/write link encryption intact.
+- **Deliver MQTT completion `cmd_ack` reliably after panel refresh (`display_url`, `clear`, `render_text`, `render_canvas`).**
+  - Added bounded offline completion ACK buffer (`main/mqtt_ack_q.c`, 4 entries, 300 s TTL, drop-oldest on overflow; cleared on broker change) so `mqtt_publish_cmd_ack()` queues completions whenever MQTT is paused/disconnected during URL TLS fetch or panel refresh and `mqtt_flush_pending_acks()` flushes them immediately after `MQTT_EVENT_CONNECTED` subscribes and publishes `online`.
+  - `render_task()` kicks/restores MQTT right after clearing `s_displayBusy = false`, and `sleep_go_task()` waits up to 10 s for `mqtt_has_pending_ack()` to drain before stopping Wi-Fi in `cycle` mode.
+- **Web Console Overview partition & Editor E-ink 6 swatch preview.** Populated the Overview `Partition` field (`ovPartVal`) from `getDevInfo.otaPartition` and fixed swapped `red` / `yellow` palette indices in `layerInk()` under `E-ink 6` preview.
+
+### 中文
+
+- **新增首次 SoftAP 初始化设密与 HTTP Basic Auth 鉴权（`http_auth`）。**
+  - 设备出厂不预置通用默认密码：未设密前仅允许在物理 SoftAP（`192.168.4.1`，经双栈 `getsockname()` 判定网卡）完成 `setAuth` 初始化，STA 局域网业务接口一律返回 `403`；SoftAP 同时保留 `authStatus`、`setAuth`、NeoLinker `ctprov`、`getDevInfo` 与产线 `setFactoryInfo` 放行。
+  - 账号凭据以随机盐 + SHA-256 哈希存入 `epcfg` NVS 并缓存于 RAM；设密后除 `/`、`authStatus` 与 SoftAP 下 `ctprov` 外均校验无状态 `Authorization: Basic`，连续失败 5 次触发 10 秒 `429` 冷却，物理恢复出厂同步清除凭据。
+- **支持关闭 STA 局域网 HTTP 入口（`lanHttpEnabled`）。**
+  - 新增 `getSecurityParam` / `setSecurityParam`、MQTT 下行指令 `set_security`（`{"lanHttpEnabled":bool}`），并在 `getDevInfo` 与 MQTT 遥测暴露 `lanHttpEnabled` / `authConfigured`。
+  - 关闭后仅物理开 SoftAP 期间启动 `httpd`，`wifi_httpd_wanted()` 统一门控 `httpd` 启停与看门狗，`GOT_IP` 直接执行 `ota_selfcheck(false)` + `mqtt_start()`，且 `wake_window_sec()` 不误拉长至 600 秒。
+- **Web 控制台新增登录/初始化门禁、「安全」配置卡片并默认英文首屏**：静态 HTML 正文全量切为英文、`English` 优先展示、`applyI18n()` 提前至启动检测前执行；全量请求及日志下载自动携带认证头，新增 `mqtt_ack_q`、`http_auth` 主机单测、`test_web.py` 英文默认回归检查与 9 条固件不变量（共 67 项）。
+- **升级英文字体为 Inter Medium 比例字体并扩展西欧字符集（`font_latin`）**：以 `tools/gen_font_latin.py` → `main/font_latin.{h,c}` 替换原 8×16 等宽 ASCII 字库（`font8x16.h`），内嵌 204 个 SIL OFL 1.1 Inter Medium 字模（标准 ASCII + Latin-1 西欧字母/符号 + `€ – — ‘ ’ “ ” • … ™ ← ↑ → ↓`）；`scale = 1..4` 采用 4 级原生点阵、`scale = 5..13` 采用 8-bit SDF 定点双线性插值（0 额外 RAM，保持与中文字库 `font_hz16` 基线对齐），同步 `epd_boot_screen` 走画布排版、更新 Web 控制台画布预览字体与符号保留，并补齐 `test_fonts.py` / `test_canvas.c` 回归用例。
+- **修复 BLE CT-Prov 型号撞号与配对缓存不同步问题**：将 `CT_PROV_MODEL_CODE` 从 `0x03`（与 NE503 冲突）改为 `0x04`，并将 BLE 配网切换为无持久绑定的临时 LE Secure Connections 加密（`sm_bonding = 0` + 零密钥分发 + `ble_store_clear()`），保留 GATT 链路加密同时杜绝恢复出厂/换主机导致的配对密钥失步。
+- **修复刷屏暂停 MQTT 后完成 `cmd_ack` 丢失的问题。**
+  - 新增 `mqtt_ack_q` 4 槽位断线缓发队列（300 秒 TTL、满队列覆写最旧项、更换 Broker 清空），在 `MQTT_EVENT_CONNECTED` 订阅上线后立即补发；`render_task()` 清 `s_displayBusy` 后立刻触发 MQTT 恢复，`sleep_go_task()` 深睡前最多等待 10 秒待 `mqtt_has_pending_ack()` 发完再断网。
+- **修复 Web 控制台 Overview 分区显示与 Editor 预览色序**：Overview 概览页补齐 `Partition` 字段填充（`ovPartVal`），修正 Editor `E-ink 6` 预览中 `layerInk()` 红/黄调色板索引写反的问题。
+
+
 ## [1.3.14] — 2026-12-04
 
 ### Fixed
