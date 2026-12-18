@@ -25,10 +25,10 @@
 | POST | `/api/v1/system/setAuth` | 首次初始化（仅 SoftAP）或修改账号密码：`{username?,password,currentPassword?}`（密码 8–64 位可打印 ASCII；用户名 1–32 位，不含空格与 `:`） |
 | GET | `/api/v1/system/getSecurityParam` | `{authConfigured,username,lanHttpEnabled,softap}` |
 | POST | `/api/v1/system/setSecurityParam` | `{lanHttpEnabled}` — 开启/关闭 STA 局域网 HTTP（SoftAP 期间关闭会顺延到关闭热点后生效） |
-| GET | `/api/v1/system/getDevInfo` | `devName`、`devMac`、`deviceId`、**`sn` / `hwVer` / `hwModel` / `country`**（产线烧录；未写入时为空串）、`fwVersion`、`ip`、`wifiConnected`、`wifiState`、`mqttConnected`、`mqttStarted`、`mqttReason`、`mqttLastError`、`httpServerUp`、`softapUp`、`bleProvUp`、`authConfigured`、`lanHttpEnabled`、`softApSsid`（热点开启时另有 `softApPass`）、`provisioned`、`panelOk`、`displayBusy`、`powerMode`、`sleepMin`、`wakeSec`、`uptime_s`、`batterySense` / `batteryMv` / `batteryPercent`、`otaPartition`、`otaPendingVerify`，以及 **`otaState`**（`idle` \| `running` \| `failed`）与失败后的 `otaError` |
+| GET | `/api/v1/system/getDevInfo` | `devName`、`devMac`、`deviceId`、**`sn` / `pn` / `hwVer` / `hwModel` / `country` / `customMac`**（产线烧录；未写入时为空串）、`fwVersion`、`ip`、`wifiConnected`、`wifiState`、`mqttConnected`、`mqttStarted`、`mqttReason`、`mqttLastError`、`httpServerUp`、`softapUp`、`bleProvUp`、`authConfigured`、`lanHttpEnabled`、`softApSsid`（热点开启时另有 `softApPass`）、`provisioned`、`panelOk`、`displayBusy`、`powerMode`、`sleepMin`、`wakeSec`、`uptime_s`、`batterySense` / `batteryMv` / `batteryPercent`、`otaPartition`、`otaPendingVerify`，以及 **`otaState`**（`idle` \| `running` \| `failed`）与失败后的 `otaError` |
 | GET | `/api/v1/system/getDiag` | 按需读取的现场诊断（上机验证用）：`heap`（`free`、`minFree`、`freeInt`、`minFreeInt`、`largestInt`、`freeSpiram`、`largestSpiram`，单位字节）和 `stackMin`（各常驻任务历史上最小剩余栈，字节） |
 | POST | `/api/v1/system/setDevInfo` | `{devName}`，UTF‑8 编码 1..32 字节；超长返回错误（`devName too long (max 32 bytes)`） |
-| POST | `/api/v1/system/setFactoryInfo` | 产线写入 NVS 命名空间 `factory`（`setDevFactory` 不清）：`{sn?,hwVer?,hwModel?,country?,overwrite?}`。四个字符串至少填一个；可打印 ASCII、无空格；长度分别 ≤ 32 / 16 / 24 / 8。`sn` 只写一次——改写需 `overwrite:true` **且** SoftAP 已开 |
+| POST | `/api/v1/system/setFactoryInfo` | 产线写入 NVS 命名空间 `factory`（`setDevFactory` 不清）：`{sn?,pn?,hwVer?,hwModel?,country?,mac?,overwrite?}`。可打印 ASCII、无空格；长度分别 ≤ 32 / 32 / 16 / 24 / 8（`mac` 须为合法单播 MAC 或传 `""` 清除）。改写 `sn` 与修改/清除 `mac` 需在 SoftAP 开启时操作；`mac` 重启后生效 |
 | POST | `/api/v1/system/setDevReset` | 重启 |
 | POST | `/api/v1/system/setDevFactory` | 清除 `epcfg` 配置、蓝牙配对与事件日志（保留 `deviceId` 与 `factory` 命名空间的 SN/硬件字段），然后重启 |
 | POST | `/api/v1/system/setDevUpgrade` | `{url}`（≤ 511 字符），仅 HTTPS OTA。下载开始**之前**就返回 `{code:0}`：请轮询 `getDevInfo.otaState`，`failed` 时带 `otaError`，否则设备重启进入新固件。升级失败后设备自行恢复 MQTT 与休眠排程 |
@@ -89,3 +89,12 @@
 - 设备类型 `ek410_Eink`，Client ID `ek410-{deviceId}`
 - Topic：`device/ek410_Eink/{deviceId}/uplink|downlink`
 - 下行（`{"cmd":"...","params":{...}}`）：`ping` / `heartbeat`、`clear`、`render_text`、`render_canvas`、`display_url`、`reboot`、`sleep_now` / `sleep`、`set_power`、`set_security`（`{"lanHttpEnabled":bool}`）。刷屏类指令先回 `queued`，刷新完成重连后补发最终 `cmd_ack`（`ok`/`displayed` 或 `error`）；休眠无法开始时会补发 `error` 的 `cmd_ack`。
+
+## UART0 串口产线写号协议（115200 8N1）
+
+通过默认调试串口按行发送（`\r` 或 `\n` 结尾），固件以独立行 `@EKF <json>` 应答（`code: 0` 表示成功）。写入字段保存在 NVS 命名空间 `factory`（恢复出厂不清），其中 `fwVersion`（软件版本）为固件只读字段，不支持改写：
+
+- `AT+PING` — 探测连通性与软件版本 `fwVersion`。
+- `AT+INFO`（或 `AT+FACTORY?`）— 读取 `sn`、`pn`、`hwModel`、`hwVer`、`country`、`fwVersion`、`espIdf`、当前生效 `mac`（STA）、`efuseMac`、`customMac`、`softApSsid`、`softApPass`、`bleName`、`deviceId`、`clientId`、`panelOk`、`batteryMv`、`batteryPct`。
+- `AT+FACTORY=sn=...,pn=...,hwModel=...,hwVer=...,country=...,mac=...`（亦支持 `AT+FACTORY={...}` JSON）— 写入或覆盖一个/多个产线字段（`mac=CLEAR` 恢复芯片原厂 eFuse MAC）；修改或清除 `mac` 后返回 `rebootRequired: true`，需重启生效。
+- `AT+FACTORY_RESET` / `AT+REBOOT` — 执行恢复出厂（保留 `factory` 字段与 `deviceId`）或重启。

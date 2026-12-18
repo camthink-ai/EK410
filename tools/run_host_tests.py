@@ -89,6 +89,8 @@ def main():
             work, "mqtt_ack_q", ["mqtt_ack_q.c", "tools/tests/test_mqtt_ack_q.c"])))
         results.append(("http_auth", *run_c_test(
             work, "http_auth", ["http_auth.c", "tools/tests/test_http_auth.c"])))
+        results.append(("factory_cli", *run_c_test(
+            work, "factory_cli", ["factory_cli_parse.c", "tools/tests/test_factory_cli.c"])))
         results.append(("url_guard", *run_c_test(
             work, "url_guard", ["url_guard.c", "tools/tests/test_url_guard.c"],
             extra_inc=["tools/tests/stub_net"],

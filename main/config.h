@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "esp_err.h"
+#include "factory_cli_parse.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -49,17 +50,14 @@ typedef struct {
 } devInfo_t;
 
 /* Line-burned identity in NVS namespace "factory" — survives cfg_factory_reset.
- * SoftAP / HTTP setFactoryInfo writes; empty strings mean "unset". */
-#define FACTORY_SN_MAX      32
-#define FACTORY_HW_MAX      16
-#define FACTORY_MODEL_MAX   24
-#define FACTORY_COUNTRY_MAX 8
-
+ * SoftAP / HTTP setFactoryInfo or UART factory CLI writes; empty means "unset". */
 typedef struct {
     char sn[FACTORY_SN_MAX + 1];
+    char pn[FACTORY_PN_MAX + 1];
     char hwVer[FACTORY_HW_MAX + 1];
     char hwModel[FACTORY_MODEL_MAX + 1];
     char country[FACTORY_COUNTRY_MAX + 1];
+    char mac[FACTORY_MAC_HEX_LEN + 1]; /* normalized 12 lowercase hex chars when custom MAC is set */
 } factoryInfo_t;
 
 /* Local HTTP authentication & LAN HTTP toggle (NVS namespace "epcfg"). */
@@ -181,6 +179,8 @@ bool cfg_factory_sn_present(void);
  * on bad length/charset, ESP_ERR_INVALID_STATE when SN is locked.
  */
 esp_err_t cfg_set_factory_info(const factoryInfo_t *in, bool overwrite);
+/** Erase stored custom base MAC from NVS `factory` (reverts to eFuse MAC on reboot). */
+esp_err_t cfg_clear_factory_mac(void);
 
 /**
  * Legacy NVS flag from the dual-SKU era (reboot into BLE-only image).

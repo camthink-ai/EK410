@@ -1,5 +1,6 @@
 set(srcs
     "ct_prov.c" "ct_prov_frag.c" "ct_prov_ble.c" "last_frame.c" "evtlog.c" "main.c" "config.c"
+    "factory_cli_parse.c" "factory_cli.c"
     "wifi.c" "mqtt.c" "mqtt_ack_q.c" "http.c" "http_auth.c" "comm.c" "json_guard.c"
     "epd709.c" "app_epd.c" "canvas.c" "qrcodegen.c" "battery.c" "ota.c" "sleep.c"
     "url_guard.c"

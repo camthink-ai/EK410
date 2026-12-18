@@ -34,6 +34,7 @@
 #include "button.h"
 #include "app_epd.h"
 #include "evtlog.h"
+#include "factory_cli.h"
 #include "battery.h"
 #include "last_frame.h"
 #include "pindefine.h"
@@ -108,6 +109,7 @@ void app_main(void)
 
     last_frame_init();
     evtlog_init();
+    factory_cli_start();
     evtlog_event("BOOT", "reset=%d wake=%d", (int)esp_reset_reason(),
                  (int)sleep_get_wake_src());
     /* Boot paint is 20–40s. Cold power-on: keep LED off so blue/orange is

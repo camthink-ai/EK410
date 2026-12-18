@@ -387,10 +387,19 @@ bool mqtt_publish_telemetry(void)
     cJSON_AddStringToObject(root, "devName", devName);
     cJSON_AddStringToObject(root, "deviceId", deviceId);
     {
-        char sn[FACTORY_SN_MAX + 1] = {0};
-        cfg_factory_sn(sn, sizeof(sn));
-        if (sn[0]) {
-            cJSON_AddStringToObject(root, "sn", sn);
+        factoryInfo_t fact;
+        cfg_get_factory_info(&fact);
+        if (fact.sn[0]) {
+            cJSON_AddStringToObject(root, "sn", fact.sn);
+        }
+        if (fact.pn[0]) {
+            cJSON_AddStringToObject(root, "pn", fact.pn);
+        }
+        if (fact.hwVer[0]) {
+            cJSON_AddStringToObject(root, "hwVer", fact.hwVer);
+        }
+        if (fact.hwModel[0]) {
+            cJSON_AddStringToObject(root, "hwModel", fact.hwModel);
         }
     }
     cJSON_AddStringToObject(root, "clientId", clientId);

@@ -25,10 +25,10 @@ Product-facing API notes and examples: [CamThink Wiki · HTTP API](https://wiki.
 | POST | `/api/v1/system/setAuth` | Initialize (SoftAP-only when unconfigured) or update admin credentials: `{username?,password,currentPassword?}` (password 8–64 printable ASCII; username 1–32 chars, no space or `:`) |
 | GET | `/api/v1/system/getSecurityParam` | `{authConfigured,username,lanHttpEnabled,softap}` |
 | POST | `/api/v1/system/setSecurityParam` | `{lanHttpEnabled}` — enable/disable STA LAN HTTP (deferred on SoftAP until hotspot closes) |
-| GET | `/api/v1/system/getDevInfo` | `devName`, `devMac`, `deviceId`, **`sn` / `hwVer` / `hwModel` / `country`** (line-burned; empty string when unset), `fwVersion`, `ip`, `wifiConnected`, `wifiState`, `mqttConnected`, `mqttStarted`, `mqttReason`, `mqttLastError`, `httpServerUp`, `softapUp`, `bleProvUp`, `authConfigured`, `lanHttpEnabled`, `softApSsid` (plus `softApPass` while the SoftAP is up), `provisioned`, `panelOk`, `displayBusy`, `powerMode`, `sleepMin`, `wakeSec`, `uptime_s`, `batterySense` / `batteryMv` / `batteryPercent`, `otaPartition`, `otaPendingVerify`, **`otaState`** (`idle` \| `running` \| `failed`) and `otaError` after a failed attempt |
+| GET | `/api/v1/system/getDevInfo` | `devName`, `devMac`, `deviceId`, **`sn` / `pn` / `hwVer` / `hwModel` / `country` / `customMac`** (line-burned; empty string when unset), `fwVersion`, `ip`, `wifiConnected`, `wifiState`, `mqttConnected`, `mqttStarted`, `mqttReason`, `mqttLastError`, `httpServerUp`, `softapUp`, `bleProvUp`, `authConfigured`, `lanHttpEnabled`, `softApSsid` (plus `softApPass` while the SoftAP is up), `provisioned`, `panelOk`, `displayBusy`, `powerMode`, `sleepMin`, `wakeSec`, `uptime_s`, `batterySense` / `batteryMv` / `batteryPercent`, `otaPartition`, `otaPendingVerify`, **`otaState`** (`idle` \| `running` \| `failed`) and `otaError` after a failed attempt |
 | GET | `/api/v1/system/getDiag` | On-demand diagnostics for validating a build on hardware: `heap` (`free`, `minFree`, `freeInt`, `minFreeInt`, `largestInt`, `freeSpiram`, `largestSpiram` — bytes) and `stackMin` (smallest free stack ever seen, bytes, per long-lived task) |
 | POST | `/api/v1/system/setDevInfo` | `{devName}` — 1..32 bytes of UTF‑8; longer names are rejected (`devName too long (max 32 bytes)`) |
-| POST | `/api/v1/system/setFactoryInfo` | Line burn-in into NVS namespace `factory` (survives `setDevFactory`): `{sn?,hwVer?,hwModel?,country?,overwrite?}`. At least one of the four strings; printable ASCII without spaces; lengths ≤ 32 / 16 / 24 / 8. `sn` is write-once — a different value needs `overwrite:true` **and** SoftAP up |
+| POST | `/api/v1/system/setFactoryInfo` | Line burn-in into NVS namespace `factory` (survives `setDevFactory`): `{sn?,pn?,hwVer?,hwModel?,country?,mac?,overwrite?}`. Printable ASCII without spaces (lengths ≤ 32 / 32 / 16 / 24 / 8; `mac` is unicast MAC or `""` to clear). `sn` overwrite and `mac` changes require SoftAP up; `mac` takes effect on next reboot |
 | POST | `/api/v1/system/setDevReset` | reboot |
 | POST | `/api/v1/system/setDevFactory` | wipe `epcfg` config, BLE bonds and the event log (keeps `deviceId` and the `factory` namespace SN/hw fields), then reboot |
 | POST | `/api/v1/system/setDevUpgrade` | `{url}` (≤ 511 chars) — HTTPS-only OTA. Replies `{code:0}` **before** the download: poll `getDevInfo.otaState`; `failed` carries `otaError`, otherwise the device reboots into the new image. A failed attempt restores MQTT and the sleep schedule by itself |
@@ -100,3 +100,12 @@ After a successful **user** refresh (`uploadFrame`, `displayUrl` / wake URL, can
 - Client ID: `ek410-{deviceId}`
 - Topics: `device/ek410_Eink/{deviceId}/uplink` ↔ `.../downlink`
 - Downlink (`{"cmd":"...","params":{...}}`): `ping` / `heartbeat`, `clear`, `render_text`, `render_canvas`, `display_url`, `reboot`, `sleep_now` / `sleep`, `set_power`, `set_security` (`{"lanHttpEnabled":bool}`). Display commands ack `queued`, then buffer and flush a completion `cmd_ack` (`ok`/`displayed` or `error`) on MQTT reconnect; a sleep that cannot start gets a follow-up `cmd_ack` with `error`.
+
+## UART0 Factory Serial CLI (115200 8N1)
+
+Line-delimited commands on UART0 (`\r` or `\n`); replies are emitted on a dedicated line prefixed with `@EKF ` followed by compact JSON (`code: 0` on success). All written fields persist in NVS namespace `factory` (surviving `setDevFactory` / `MAIN+PAGE` 6 s reset); `fwVersion` is read-only.
+
+- `AT+PING` — readiness check (`fwVersion`).
+- `AT+INFO` (or `AT+FACTORY?`) — read `sn`, `pn`, `hwModel`, `hwVer`, `country`, `fwVersion`, `espIdf`, active `mac` (STA), `efuseMac`, `customMac`, `softApSsid`, `softApPass`, `bleName`, `deviceId`, `clientId`, `panelOk`, `batteryMv`, `batteryPct`.
+- `AT+FACTORY=sn=...,pn=...,hwModel=...,hwVer=...,country=...,mac=...` (or JSON `AT+FACTORY={...}`) — write/overwrite one or more factory fields (`mac=CLEAR` reverts to chip eFuse MAC); replies with `rebootRequired: true` when `mac` changed.
+- `AT+FACTORY_RESET` / `AT+REBOOT` — factory reset (keeps `factory` NVS & `deviceId`) or reboot.

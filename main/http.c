@@ -5,7 +5,7 @@
  * GET  /                          embedded single-page config UI
  * GET  /api/v1/system/getDevInfo
  * POST /api/v1/system/setDevInfo          {devName}
- * POST /api/v1/system/setFactoryInfo      {sn,hwVer,hwModel,country,overwrite?}
+ * POST /api/v1/system/setFactoryInfo      {sn,pn,hwVer,hwModel,country,mac,overwrite?}
  * POST /api/v1/system/setDevReset
  * POST /api/v1/system/setDevFactory
  * GET/POST /api/v1/network/getWifiParam | setWifiParam {ssid,password}
@@ -186,9 +186,11 @@ static esp_err_t get_dev_info_handle(httpd_req_t *req)
         factoryInfo_t fact;
         cfg_get_factory_info(&fact);
         cJSON_AddStringToObject(obj, "sn", fact.sn);
+        cJSON_AddStringToObject(obj, "pn", fact.pn);
         cJSON_AddStringToObject(obj, "hwVer", fact.hwVer);
         cJSON_AddStringToObject(obj, "hwModel", fact.hwModel);
         cJSON_AddStringToObject(obj, "country", fact.country);
+        cJSON_AddStringToObject(obj, "customMac", fact.mac);
     }
     {
         char apSsid[33] = {0};
@@ -344,6 +346,8 @@ static esp_err_t set_factory_info_handle(httpd_req_t *req)
     factoryInfo_t fact = {0};
     bool any = false;
     bool bad_len = false;
+    bool clear_mac = false;
+    bool has_mac = false;
     cJSON *j;
     j = cJSON_GetObjectItem(root, "sn");
     if (cJSON_IsString(j) && j->valuestring && j->valuestring[0]) {
@@ -351,6 +355,15 @@ static esp_err_t set_factory_info_handle(httpd_req_t *req)
             bad_len = true;
         } else {
             strlcpy(fact.sn, j->valuestring, sizeof(fact.sn));
+            any = true;
+        }
+    }
+    j = cJSON_GetObjectItem(root, "pn");
+    if (cJSON_IsString(j) && j->valuestring && j->valuestring[0]) {
+        if (strlen(j->valuestring) > FACTORY_PN_MAX) {
+            bad_len = true;
+        } else {
+            strlcpy(fact.pn, j->valuestring, sizeof(fact.pn));
             any = true;
         }
     }
@@ -381,28 +394,48 @@ static esp_err_t set_factory_info_handle(httpd_req_t *req)
             any = true;
         }
     }
+    j = cJSON_GetObjectItem(root, "mac");
+    if (cJSON_IsString(j) && j->valuestring) {
+        has_mac = true;
+        if (j->valuestring[0] == '\0') {
+            clear_mac = true;
+            any = true;
+        } else if (!factory_parse_mac(j->valuestring, NULL, fact.mac)) {
+            bad_len = true;
+        } else {
+            any = true;
+        }
+    }
     bool overwrite = cJSON_IsTrue(cJSON_GetObjectItem(root, "overwrite"));
     cJSON_Delete(root);
 
     if (bad_len) {
-        return send_err(req, "bad factory field (printable ASCII, length)");
+        return send_err(req, "bad factory field (printable ASCII, length, or unicast MAC)");
     }
     if (!any) {
-        return send_err(req, "need sn, hwVer, hwModel, or country");
+        return send_err(req, "need sn, pn, hwVer, hwModel, country, or mac");
     }
-    if (overwrite && !wifi_softap_is_up()) {
-        return send_err(req, "overwrite only while SoftAP is up");
+    if ((overwrite || has_mac) && !wifi_softap_is_up()) {
+        return send_err(req, "overwrite / mac update only while SoftAP is up");
     }
 
-    esp_err_t err = cfg_set_factory_info(&fact, overwrite);
-    if (err == ESP_ERR_INVALID_ARG) {
-        return send_err(req, "bad factory field (printable ASCII, length)");
+    if (fact.sn[0] || fact.pn[0] || fact.hwVer[0] || fact.hwModel[0] ||
+        fact.country[0] || fact.mac[0]) {
+        esp_err_t err = cfg_set_factory_info(&fact, overwrite);
+        if (err == ESP_ERR_INVALID_ARG) {
+            return send_err(req, "bad factory field (printable ASCII, length, or unicast MAC)");
+        }
+        if (err == ESP_ERR_INVALID_STATE) {
+            return send_err(req, "sn already set (SoftAP + overwrite to replace)");
+        }
+        if (err != ESP_OK) {
+            return send_err(req, "factory info save failed");
+        }
     }
-    if (err == ESP_ERR_INVALID_STATE) {
-        return send_err(req, "sn already set (SoftAP + overwrite to replace)");
-    }
-    if (err != ESP_OK) {
-        return send_err(req, "factory info save failed");
+    if (clear_mac) {
+        if (cfg_clear_factory_mac() != ESP_OK) {
+            return send_err(req, "factory mac clear failed");
+        }
     }
     return send_json(req, "{\"code\":0,\"msg\":\"ok\"}");
 }

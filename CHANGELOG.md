@@ -11,6 +11,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versioning follo
 ## [Unreleased]
 
 
+## [1.3.16] — 2026-12-18
+
+### Added
+
+- **UART0 factory serial provisioning CLI (`factory_cli` / `factory_cli_parse`).**
+  - Added non-blocking `115200 8N1` UART0 listener started early in `app_main()` (before the initial e-paper refresh) replying on stdout with `@EKF <json>\n` without disturbing `ESP_LOG` output.
+  - Supports `AT+PING`, `AT+INFO` (`AT+FACTORY?`, `EKF GET`), `AT+FACTORY=key=val,...` and `AT+FACTORY={...}` JSON payload, `AT+FACTORY_RESET` (clearing user config & `lastfrm` while preserving the `factory` NVS namespace), `AT+REBOOT`, and `AT+HELP`; rejects writes to read-only `fwVersion` and invalid/multicast/all-zero MACs.
+  - Added host unit suite `tools/tests/test_factory_cli.c` (46 checks) and documented commands in `docs/api.md` / `docs/zh/api.md`.
+- **Part number (`pn`), custom base `mac`, and end-to-end factory metadata surfacing.**
+  - Extended `factoryInfo_t` (`factory` NVS namespace) and `getDevInfo` / `setFactoryInfo` with `pn` and `customMac` (`mac`, including `mac=CLEAR` reset). When `factory/mac` is set, `config_open()` calls `esp_base_mac_addr_set()` before reading MACs so STA MAC, SoftAP SSID (`EK410_<MAC6>`), and BLE advertising identity (`EK410-<MAC6>`) all derive from the programmed base MAC after reboot while keeping the `EK410` prefix fixed.
+  - Displayed `PN` (`sysPnVal`) and `Hardware` (`sysHwVerVal`) in the Web UI System → Device info card (`main/www/index.html` → `main/www_html.h`) and emitted non-empty `sn`, `pn`, `hwVer`, and `hwModel` fields in MQTT telemetry (`main/mqtt.c`).
+
+#### 中文
+
+- **新增 UART0 出厂串口写参命令（`115200 8N1`）**
+  - 在 `app_main()` 启动早期开启串口命令监听，回复 `@EKF <json>\n` 且不干扰 `ESP_LOG` 输出；支持 `AT+PING`、`AT+INFO`（`AT+FACTORY?` / `EKF GET`）、`AT+FACTORY=k=v,...` 与 JSON 写参、`AT+FACTORY_RESET`（保留 `factory` 分区）、`AT+REBOOT`、`AT+HELP`，拒绝写只读 `fwVersion` 及非法/全零/组播 MAC。
+- **完善 `pn`、自定义 `mac` 与全链路信息展示**
+  - `factory` 命名空间、`getDevInfo` / `setFactoryInfo` 新增 `pn` 与自定义 `mac`（支持 `mac=CLEAR`）；设置自定义 `mac` 并重启后，STA MAC、SoftAP SSID（`EK410_<MAC6>`）及 BLE 广播名（`EK410-<MAC6>`）均自动跟随新 MAC，同时保持 `EK410` 前缀不变。
+  - Web 控制台「系统 → 设备信息」新增显示 `PN` 与 `硬件版本`，MQTT 遥测在非空时一并上报 `sn`、`pn`、`hwVer`、`hwModel`。
+
+
 ## [1.3.15] — 2026-12-17
 
 ### Added

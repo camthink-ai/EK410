@@ -89,12 +89,24 @@ static void factory_load_cache(void)
     }
     size_t len = sizeof(g_factory.sn);
     (void)nvs_get_str(h, "sn", g_factory.sn, &len);
+    len = sizeof(g_factory.pn);
+    (void)nvs_get_str(h, "pn", g_factory.pn, &len);
     len = sizeof(g_factory.hwVer);
     (void)nvs_get_str(h, "hwVer", g_factory.hwVer, &len);
     len = sizeof(g_factory.hwModel);
     (void)nvs_get_str(h, "hwModel", g_factory.hwModel, &len);
     len = sizeof(g_factory.country);
     (void)nvs_get_str(h, "country", g_factory.country, &len);
+    {
+        char raw_mac[24] = {0};
+        len = sizeof(raw_mac);
+        if (nvs_get_str(h, "mac", raw_mac, &len) == ESP_OK && raw_mac[0] != '\0') {
+            if (!factory_parse_mac(raw_mac, NULL, g_factory.mac)) {
+                g_factory.mac[0] = '\0';
+                ESP_LOGW(TAG, "ignoring invalid factory mac in NVS");
+            }
+        }
+    }
     nvs_close(h);
 }
 
@@ -167,6 +179,18 @@ void config_open(void)
     }
 
     factory_load_cache();
+
+    if (g_factory.mac[0] != '\0') {
+        uint8_t custom_mac[6];
+        if (factory_parse_mac(g_factory.mac, custom_mac, NULL)) {
+            esp_err_t merr = esp_base_mac_addr_set(custom_mac);
+            if (merr == ESP_OK) {
+                ESP_LOGI(TAG, "custom base MAC applied from factory NVS: %s", g_factory.mac);
+            } else {
+                ESP_LOGW(TAG, "esp_base_mac_addr_set failed: %s", esp_err_to_name(merr));
+            }
+        }
+    }
 
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
@@ -903,26 +927,39 @@ esp_err_t cfg_set_factory_info(const factoryInfo_t *in, bool overwrite)
         return ESP_ERR_INVALID_ARG;
     }
     bool any = false;
+    char norm_mac[FACTORY_MAC_HEX_LEN + 1] = {0};
     if (in->sn[0]) {
-        if (!factory_field_ok(in->sn, FACTORY_SN_MAX)) {
+        if (!factory_field_valid(in->sn, FACTORY_SN_MAX)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        any = true;
+    }
+    if (in->pn[0]) {
+        if (!factory_field_valid(in->pn, FACTORY_PN_MAX)) {
             return ESP_ERR_INVALID_ARG;
         }
         any = true;
     }
     if (in->hwVer[0]) {
-        if (!factory_field_ok(in->hwVer, FACTORY_HW_MAX)) {
+        if (!factory_field_valid(in->hwVer, FACTORY_HW_MAX)) {
             return ESP_ERR_INVALID_ARG;
         }
         any = true;
     }
     if (in->hwModel[0]) {
-        if (!factory_field_ok(in->hwModel, FACTORY_MODEL_MAX)) {
+        if (!factory_field_valid(in->hwModel, FACTORY_MODEL_MAX)) {
             return ESP_ERR_INVALID_ARG;
         }
         any = true;
     }
     if (in->country[0]) {
-        if (!factory_field_ok(in->country, FACTORY_COUNTRY_MAX)) {
+        if (!factory_field_valid(in->country, FACTORY_COUNTRY_MAX)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        any = true;
+    }
+    if (in->mac[0]) {
+        if (!factory_parse_mac(in->mac, NULL, norm_mac)) {
             return ESP_ERR_INVALID_ARG;
         }
         any = true;
@@ -946,6 +983,11 @@ esp_err_t cfg_set_factory_info(const factoryInfo_t *in, bool overwrite)
                 break;
             }
         }
+        if (in->pn[0]) {
+            if ((err = nvs_set_str(h, "pn", in->pn)) != ESP_OK) {
+                break;
+            }
+        }
         if (in->hwVer[0]) {
             if ((err = nvs_set_str(h, "hwVer", in->hwVer)) != ESP_OK) {
                 break;
@@ -961,6 +1003,11 @@ esp_err_t cfg_set_factory_info(const factoryInfo_t *in, bool overwrite)
                 break;
             }
         }
+        if (norm_mac[0]) {
+            if ((err = nvs_set_str(h, "mac", norm_mac)) != ESP_OK) {
+                break;
+            }
+        }
         err = nvs_commit(h);
     } while (0);
     nvs_close(h);
@@ -972,6 +1019,9 @@ esp_err_t cfg_set_factory_info(const factoryInfo_t *in, bool overwrite)
     if (in->sn[0]) {
         strlcpy(g_factory.sn, in->sn, sizeof(g_factory.sn));
     }
+    if (in->pn[0]) {
+        strlcpy(g_factory.pn, in->pn, sizeof(g_factory.pn));
+    }
     if (in->hwVer[0]) {
         strlcpy(g_factory.hwVer, in->hwVer, sizeof(g_factory.hwVer));
     }
@@ -981,14 +1031,49 @@ esp_err_t cfg_set_factory_info(const factoryInfo_t *in, bool overwrite)
     if (in->country[0]) {
         strlcpy(g_factory.country, in->country, sizeof(g_factory.country));
     }
+    if (norm_mac[0]) {
+        strlcpy(g_factory.mac, norm_mac, sizeof(g_factory.mac));
+    }
     factoryInfo_t log_copy = g_factory;
     portEXIT_CRITICAL(&s_cfgMux);
-    ESP_LOGI(TAG, "factory info saved sn=%s hwVer=%s hwModel=%s country=%s",
+    ESP_LOGI(TAG, "factory info saved sn=%s pn=%s hwVer=%s hwModel=%s country=%s mac=%s",
              log_copy.sn[0] ? log_copy.sn : "-",
+             log_copy.pn[0] ? log_copy.pn : "-",
              log_copy.hwVer[0] ? log_copy.hwVer : "-",
              log_copy.hwModel[0] ? log_copy.hwModel : "-",
-             log_copy.country[0] ? log_copy.country : "-");
+             log_copy.country[0] ? log_copy.country : "-",
+             log_copy.mac[0] ? log_copy.mac : "-");
     return ESP_OK;
+}
+
+esp_err_t cfg_clear_factory_mac(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(FACTORY_NS, NVS_READWRITE, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        portENTER_CRITICAL(&s_cfgMux);
+        g_factory.mac[0] = '\0';
+        portEXIT_CRITICAL(&s_cfgMux);
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_erase_key(h, "mac");
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        err = ESP_OK;
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (err == ESP_OK) {
+        portENTER_CRITICAL(&s_cfgMux);
+        g_factory.mac[0] = '\0';
+        portEXIT_CRITICAL(&s_cfgMux);
+        ESP_LOGI(TAG, "factory custom MAC cleared (reboot to revert to eFuse MAC)");
+    }
+    return err;
 }
 
 esp_err_t cfg_factory_reset(void)
