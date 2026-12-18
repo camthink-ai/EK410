@@ -113,7 +113,7 @@ static void advertise(void)
     }
 
     uint8_t mac[6] = {0};
-    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
 
     /* Adv: 02 01 06 | 17 21 | UUID LE | ver model mac3 flags — 27B */
     uint8_t adv[27];

@@ -12,7 +12,7 @@ share **one firmware image** and are **mutually exclusive** (never both up).
 
 | Item | Value |
 |------|--------|
-| SSID | `EK410_<MAC6>` (last 3 bytes of SoftAP MAC, uppercase hex) |
+| SSID | `EK410_<MAC6>` (last 3 bytes of STA / base MAC, uppercase hex) |
 | Password | unchanged SoftAP password (`12345678`) |
 | Gateway | `192.168.4.1` |
 | Endpoint | `http://192.168.4.1/api/v1/ctprov` (also on STA IP when online) |

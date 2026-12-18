@@ -11,6 +11,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versioning follo
 ## [Unreleased]
 
 
+## [1.3.17] — 2026-12-18
+
+### Changed
+
+- **Exact STA/base MAC suffix for SoftAP SSID & BLE identity (no `+1`).**
+  - Updated `ct_prov_softap_ssid()`, `ct_prov_ble_name()`, and `ct_prov_ble` advertisement `mac3` bytes (`main/ct_prov.c`, `main/ct_prov_ble.c`) to read `ESP_MAC_WIFI_STA` instead of `ESP_MAC_WIFI_SOFTAP`.
+  - SoftAP SSID (`EK410_<MAC6>`), BLE advertising name (`EK410-<MAC6>`), and BLE CT-Prov payload now match the exact base / factory-programmed STA MAC suffix 1:1 (without the `+1` SoftAP interface offset). Added invariant check in `tools/tests/test_firmware_invariants.py`.
+
+#### 中文
+
+- **SoftAP SSID 与 BLE 广播名改用设备 STA / 出厂烧录 MAC 后 6 位（取消 `+1` 偏移）**
+  - 将 `ct_prov_softap_ssid()`、`ct_prov_ble_name()` 及 BLE 广播载荷中的 `mac3`（`main/ct_prov.c`、`main/ct_prov_ble.c`）统一改为读取 `ESP_MAC_WIFI_STA`，不再加 1。
+  - 机身背贴 `MAC`、串口自定义烧录 `mac` 与 `EK410_<MAC6>` / `EK410-<MAC6>` 保持严格 1:1 一致。
+
+
 ## [1.3.16] — 2026-12-18
 
 ### Added

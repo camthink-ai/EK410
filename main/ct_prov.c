@@ -41,15 +41,15 @@ static void softap_touch_safe(void)
 void ct_prov_softap_ssid(char *buf, int buflen)
 {
     uint8_t mac[6] = {0};
-    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
-    /* NeoLink legacy SSID: <MODEL>_<MAC6> — see ap_ssid_pattern.dart */
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    /* NeoLink legacy SSID: <MODEL>_<MAC6> — exact STA / base MAC suffix (no +1). */
     snprintf(buf, buflen, "EK410_%02X%02X%02X", mac[3], mac[4], mac[5]);
 }
 
 void ct_prov_ble_name(char *buf, int buflen)
 {
     uint8_t mac[6] = {0};
-    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
     /* BLE name charset: A-Z 0-9 - only (hyphen, not underscore). */
     snprintf(buf, buflen, "EK410-%02X%02X%02X", mac[3], mac[4], mac[5]);
 }

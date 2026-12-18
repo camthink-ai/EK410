@@ -28,13 +28,13 @@ esp_err_t ct_prov_http_handle(httpd_req_t *req);
 
 /**
  * SoftAP SSID for NeoLink AP discovery (legacy form EK410_<MAC6>).
- * MAC6 = last 3 bytes of SoftAP MAC, uppercase hex.
+ * MAC6 = last 3 bytes of STA / base MAC, uppercase hex (no +1).
  */
 void ct_prov_softap_ssid(char *buf, int buflen);
 
 /**
  * BLE Complete Local Name / META name: EK410-<MAC6> (hyphen; A-Z0-9- only).
- * MAC6 = last 3 bytes of SoftAP MAC, uppercase hex.
+ * MAC6 = last 3 bytes of STA / base MAC, uppercase hex (no +1).
  */
 void ct_prov_ble_name(char *buf, int buflen);
 

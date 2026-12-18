@@ -258,6 +258,15 @@ def main():
           "sm_their_key_dist = 0" in ble_start and
           "ble_store_clear()" in ble_start)
 
+    # 18. SoftAP SSID, BLE name, and BLE adv mac3 use exact STA/base MAC (no +1)
+    ap_ssid_fn = fn_body(ct_prov_c, r"void\s+ct_prov_softap_ssid\s*\(")
+    ble_name_fn = fn_body(ct_prov_c, r"void\s+ct_prov_ble_name\s*\(")
+    ble_adv_fn = fn_body(ct_ble_c, r"static\s+void\s+advertise\s*\(")
+    check("SoftAP SSID & BLE identity derive from ESP_MAC_WIFI_STA without +1",
+          "ESP_MAC_WIFI_STA" in ap_ssid_fn and "ESP_MAC_WIFI_SOFTAP" not in ap_ssid_fn and
+          "ESP_MAC_WIFI_STA" in ble_name_fn and "ESP_MAC_WIFI_SOFTAP" not in ble_name_fn and
+          "ESP_MAC_WIFI_STA" in ble_adv_fn and "ESP_MAC_WIFI_SOFTAP" not in ble_adv_fn)
+
     if failed:
         print("FAIL " + ", ".join(failed))
         print(f"RESULT: fail - {len(failed)}/{checks} firmware invariants broken")
