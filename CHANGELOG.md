@@ -11,6 +11,39 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versioning follo
 ## [Unreleased]
 
 
+## [1.3.18] — 2026-12-21
+
+### Added
+
+- **Customizable & resettable SoftAP Wi-Fi password** (SoftAP SSID stays fixed as `EK410_<MAC6>`).
+  - Stored in `epcfg/appass` (`main/config.c`); defaults to `12345678` when unset and supports **8–63 printable ASCII** WPA2-PSK passphrases. Stored outside `factory` so physical/Web/UART factory reset always restores `12345678` to prevent lockout.
+  - Added SoftAP password section to **System → Security** in the Web UI (`main/www/index.html`) with live status badge (`Default (12345678)` / `Custom`), **Save hotspot password**, and **Reset to 12345678** actions, plus confirmation warning when changing over an active SoftAP link.
+  - Extended `POST /api/v1/system/setSecurityParam` & `GET /api/v1/system/getSecurityParam` (`main/http.c`) with `softApPass` / `resetSoftApPass` / `softApPassCustom` / `softApSsid`, scheduling `wifi_softap_reload_bg()` (`WIFI_BG_SOFTAP_RELOAD`) when SoftAP is active.
+  - Synchronized e-paper SoftAP setup screen (`canvas_fill_setup_screen()` with dynamic scaling/2-line wrapping up to 63 chars), `getDevInfo`, and UART0 `AT+INFO` (`softApPass`, `softApPassCustom`), without logging plaintext passwords.
+
+### Fixed
+
+- **Post-`display_url` MQTT permanent disconnect (`deferred_heap`) & internal DRAM exhaustion.**
+  - Reclaimed **~11.9 KB of contiguous internal DRAM** so `largest_int` stays well above the `8,192 B` MQTT bringup floor even after `display_url`, `proxyImage`, `render_*`, or SoftAP/BLE stop-and-restart cycles:
+    - `main/canvas.c`: replaced static `s_qrTemp` + mutex (`4,002 B` internal BSS) with on-demand PSRAM scratch freed immediately after `qrcodegen_encodeText()`.
+    - `main/config.c`: moved `s_mqtt_ca` (`3,072 B` internal BSS) to lazy PSRAM allocation (`mqtt_ca_buf_ensure()`).
+    - `main/factory_cli.c`: moved `s_rxLine` and `s_cmd` (`776 B` internal BSS) to PSRAM in `factory_cli_start()`.
+    - `main/app_epd.c`: tightened `RENDER_TASK_STACK` from `16384` to `12288` (`-4,096 B` contiguous internal RAM; measured hardware peak incl. HTTPS OTA is `3,728 B`, leaving `>8.5 KB` headroom).
+- **MQTT bringup kick-drop race & deferral visibility (`main/mqtt.c`).**
+  - Fixed a race where `mqtt_start()` dropped kicks when `s_bringupActive` was set, and `mqtt_bringup_step()` returned on `mqtt_restart_blocked()` without arming a safety retry.
+  - Added throttled `evtlog` events (`MQTT defer heap ...`, `MQTT defer httpd pause incomplete ...`) so heap-related startup deferrals are visible in field logs.
+
+#### 中文
+
+- **新增配网热点（SoftAP）Wi-Fi 密码网页设置与重置**（热点 SSID 仍固定为 `EK410_<MAC6>`，与机身标签和 BLE 一致）。
+  - 密码保存在 `epcfg/appass`（`main/config.c`）：未配置时默认 `12345678`，支持 **8–63 位可打印 ASCII 字符**；独立于 `factory` 命名空间存储，物理按键 / 网页 / 串口恢复出厂设置会自动重置回 `12345678`，避免遗忘密码导致锁死。
+  - Web UI **系统 → 安全** 卡片新增配网热点密码设置区（[index.html](main/www/index.html)）：展示当前热点 SSID 与状态（默认 / 已自定义），支持**更新热点密码**与**恢复默认 (12345678)**；若在 SoftAP 连接状态下修改会自动弹窗提示重连并后台重载热点。
+  - 扩展 `POST /api/v1/system/setSecurityParam` 与 `GET /api/v1/system/getSecurityParam`（`main/http.c`），同步墨水屏 `SETUP` 配网引导页（`canvas_fill_setup_screen()` 支持长密码自动缩字与两行换行、不与二维码重叠）、`getDevInfo` 与串口 `AT+INFO`，固件日志不打印明文密码。
+- **修复 `display_url` 刷图后 MQTT 长期断连（`deferred_heap`）与内部 DRAM 吃紧问题**
+  - 将 `canvas.c` 二维码临时缓冲（`4,002 B`）、`config.c` 自定义 CA 缓冲 `s_mqtt_ca`（`3,072 B`）与 `factory_cli.c` 串口行缓冲（`776 B`）移入 PSRAM 按需分配，并将 `RENDER_TASK_STACK` 由 `16384` 优化至 `12288`（`-4,096 B`），共释放约 **11.9 KB** 内部连续 DRAM。
+  - 修复 `mqtt.c` 中 `s_bringupActive` 竞态丢踢及启动受阻时未重arm安全定时器的问题，并补充 `evtlog` 节流事件便于现场定位。
+
+
 ## [1.3.17] — 2026-12-18
 
 ### Changed

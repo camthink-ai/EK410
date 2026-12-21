@@ -242,8 +242,12 @@ static esp_err_t get_dev_info_handle(httpd_req_t *req)
         cJSON_AddBoolToObject(obj, "evtLogPresent", em.present);
         cJSON_AddNumberToObject(obj, "evtLogBytes", em.bytes);
     }
+    cJSON_AddBoolToObject(obj, "softApPassCustom", cfg_softap_pass_is_custom());
     if (wifi_softap_is_up()) {
-        cJSON_AddStringToObject(obj, "softApPass", "12345678");
+        char ap_pass[CFG_SOFTAP_PASS_MAX + 2] = {0};
+        cfg_get_softap_pass(ap_pass, sizeof(ap_pass));
+        cJSON_AddStringToObject(obj, "softApPass", ap_pass);
+        memset(ap_pass, 0, sizeof(ap_pass));
     }
     cJSON_AddNumberToObject(obj, "uptime_s", (double)(esp_timer_get_time() / 1000000));
     int batMv = battery_read_mv();
@@ -811,6 +815,7 @@ typedef enum {
     HTTP_PROV_BLE_OPEN,
     HTTP_PROV_BLE_CLOSE,
     HTTP_PROV_HTTPD_SYNC,
+    HTTP_PROV_AP_RELOAD,
 } http_prov_action_t;
 
 static esp_timer_handle_t s_provActionTimer;
@@ -833,6 +838,9 @@ static void http_prov_action_dispatch(http_prov_action_t kind)
         break;
     case HTTP_PROV_HTTPD_SYNC:
         wifi_httpd_sync_bg();
+        break;
+    case HTTP_PROV_AP_RELOAD:
+        wifi_softap_reload_bg();
         break;
     default:
         break;
@@ -2046,6 +2054,12 @@ static esp_err_t get_security_param_handle(httpd_req_t *req)
     cJSON_AddBoolToObject(obj, "authConfigured", sec.authConfigured);
     cJSON_AddStringToObject(obj, "username", sec.authConfigured ? sec.username : "");
     cJSON_AddBoolToObject(obj, "lanHttpEnabled", sec.lanHttpEnabled);
+    cJSON_AddBoolToObject(obj, "softApPassCustom", sec.softApPassCustom);
+    {
+        char ap_ssid[32] = {0};
+        wifi_get_ap_ssid(ap_ssid, sizeof(ap_ssid));
+        cJSON_AddStringToObject(obj, "softApSsid", ap_ssid);
+    }
     cJSON_AddBoolToObject(obj, "softap", http_req_is_softap(req));
     memset(&sec, 0, sizeof(sec));
     char *str = cJSON_PrintUnformatted(obj);
@@ -2053,6 +2067,27 @@ static esp_err_t get_security_param_handle(httpd_req_t *req)
     cJSON_free(str);
     cJSON_Delete(obj);
     return res;
+}
+
+static bool http_softap_pass_ascii_ok(const char *s, size_t *out_len)
+{
+    if (!s) {
+        return false;
+    }
+    size_t len = strlen(s);
+    if (len < CFG_SOFTAP_PASS_MIN || len > CFG_SOFTAP_PASS_MAX) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c > 0x7e) {
+            return false;
+        }
+    }
+    if (out_len) {
+        *out_len = len;
+    }
+    return true;
 }
 
 static esp_err_t set_security_param_handle(httpd_req_t *req)
@@ -2067,32 +2102,78 @@ static esp_err_t set_security_param_handle(httpd_req_t *req)
         return send_err(req, "bad json");
     }
     cJSON *jl = cJSON_GetObjectItem(root, "lanHttpEnabled");
-    if (!cJSON_IsBool(jl)) {
+    cJSON *jap = cJSON_GetObjectItem(root, "softApPass");
+    cJSON *jrst = cJSON_GetObjectItem(root, "resetSoftApPass");
+
+    bool has_lan = (jl != NULL);
+    if (has_lan && !cJSON_IsBool(jl)) {
         cJSON_Delete(root);
-        return send_err(req, "missing lanHttpEnabled");
+        return send_err(req, "lanHttpEnabled must be bool");
     }
-    bool en = cJSON_IsTrue(jl);
+    bool has_ap_pass = (jap != NULL);
+    if (has_ap_pass && !cJSON_IsString(jap)) {
+        cJSON_Delete(root);
+        return send_err(req, "softApPass must be string");
+    }
+    if (jrst != NULL && !cJSON_IsBool(jrst)) {
+        cJSON_Delete(root);
+        return send_err(req, "resetSoftApPass must be bool");
+    }
+
+    bool ap_reset = cJSON_IsTrue(jrst) || (has_ap_pass && jap->valuestring[0] == '\0');
+    bool ap_changed = has_ap_pass || ap_reset;
+    if (!has_lan && !ap_changed) {
+        cJSON_Delete(root);
+        return send_err(req, "missing security param");
+    }
+
+    char new_ap_pass[CFG_SOFTAP_PASS_MAX + 2] = {0};
+    if (ap_changed && !ap_reset) {
+        size_t plen = 0;
+        if (!http_softap_pass_ascii_ok(jap->valuestring, &plen)) {
+            cJSON_Delete(root);
+            return send_err(req, "softApPass must be 8-63 printable ASCII chars");
+        }
+        strlcpy(new_ap_pass, jap->valuestring, sizeof(new_ap_pass));
+    }
+    bool en = has_lan ? cJSON_IsTrue(jl) : cfg_lan_http_enabled();
     cJSON_Delete(root);
 
-    if (cfg_set_lan_http_enabled(en) != ESP_OK) {
-        return send_err(req, "security save failed");
+    if (has_lan) {
+        if (cfg_set_lan_http_enabled(en) != ESP_OK) {
+            memset(new_ap_pass, 0, sizeof(new_ap_pass));
+            return send_err(req, "security save failed");
+        }
+        evtlog_event("AUTH", "lanHttpEnabled=%d", en ? 1 : 0);
     }
-    evtlog_event("AUTH", "lanHttpEnabled=%d", en ? 1 : 0);
+    if (ap_changed) {
+        esp_err_t perr = cfg_set_softap_pass(ap_reset ? "" : new_ap_pass);
+        memset(new_ap_pass, 0, sizeof(new_ap_pass));
+        if (perr != ESP_OK) {
+            return send_err(req, "softap pass save failed");
+        }
+        evtlog_event("AUTH", "softApPass %s", cfg_softap_pass_is_custom() ? "updated" : "reset");
+    }
 
     bool softap_up = wifi_softap_is_up();
-    bool stop_now = !en && !softap_up;
+    bool stop_now = has_lan && !en && !softap_up;
+    bool reload_ap = ap_changed && softap_up;
     cJSON *resp = cJSON_CreateObject();
     if (!resp) {
         esp_err_t r = send_json(req, "{\"code\":0,\"msg\":\"ok\"}");
         if (stop_now) {
             http_schedule_prov_action(HTTP_PROV_HTTPD_SYNC, 300);
+        } else if (reload_ap) {
+            http_schedule_prov_action(HTTP_PROV_AP_RELOAD, 800);
         }
         return r;
     }
     cJSON_AddNumberToObject(resp, "code", 0);
     cJSON_AddStringToObject(resp, "msg", "ok");
     cJSON_AddBoolToObject(resp, "lanHttpEnabled", en);
-    cJSON_AddBoolToObject(resp, "deferred", !en && softap_up);
+    cJSON_AddBoolToObject(resp, "deferred", has_lan && !en && softap_up);
+    cJSON_AddBoolToObject(resp, "softApPassCustom", cfg_softap_pass_is_custom());
+    cJSON_AddBoolToObject(resp, "softApReloading", reload_ap);
     char *str = cJSON_PrintUnformatted(resp);
     esp_err_t res = send_json(req, str);
     cJSON_free(str);
@@ -2100,6 +2181,8 @@ static esp_err_t set_security_param_handle(httpd_req_t *req)
 
     if (stop_now) {
         http_schedule_prov_action(HTTP_PROV_HTTPD_SYNC, 300);
+    } else if (reload_ap) {
+        http_schedule_prov_action(HTTP_PROV_AP_RELOAD, 800);
     }
     return res;
 }

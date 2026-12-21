@@ -165,10 +165,10 @@ int app_epd_boot_paint_sync(void)
 /* Render task stack (internal RAM — FreeRTOS stacks cannot live in PSRAM on
  * the C61). It carries the deepest TLS call chain in the firmware (URL image,
  * proxyImage, URL OTA; esp_https_ota fits in 8 KB in IDF's own example) plus
- * text wrapping, canvas and image decode. 16 KB leaves ~2x over the worst
- * path measured on hardware; the 32 KB it used to reserve was more than the
- * whole internal heap this unit has left with Wi-Fi, httpd and MQTT up. */
-#define RENDER_TASK_STACK 16384
+ * text wrapping, canvas and image decode. Measured worst-case stack peak on
+ * hardware (incl. HTTPS TLS + OTA) is 3,728 B; 12 KB leaves >8.5 KB headroom
+ * while keeping contiguous internal RAM free for Wi-Fi / MQTT. */
+#define RENDER_TASK_STACK 12288
 
 static char s_url_err[48];
 static bool s_urlTouchedPanel;
@@ -897,7 +897,10 @@ int app_epd_setup_screen_async(const char *ssid)
     if (!cv) {
         return -1;
     }
-    int rc = canvas_fill_setup_screen(cv, ssid);
+    char pass[CFG_SOFTAP_PASS_MAX + 2];
+    cfg_get_softap_pass(pass, sizeof(pass));
+    int rc = canvas_fill_setup_screen(cv, ssid, pass);
+    memset(pass, 0, sizeof(pass));
     if (rc != 0) {
         free(cv);
         return rc;

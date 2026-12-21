@@ -1110,7 +1110,7 @@ body:not(.desktop) .disp-tools-row .push{flex:1 1 100%}
       <i class="ap-dot" aria-hidden="true"></i>
       <div class="ap-copy">
         <b data-i18n="banner.title">SoftAP is on</b>
-        <span data-i18n="banner.desc">SSID EK410_xxxxxx (MAC suffix — not the EK410-deviceId name); password 12345678. Stays on while configuring.</span>
+        <span data-i18n="banner.desc">SSID EK410_xxxxxx (MAC suffix — not the EK410-deviceId name); default password 12345678. Stays on while configuring.</span>
       </div>
       <button class="btn" type="button" id="btnOpenBle" data-i18n="banner.ble">Use BLE</button>
       <button class="btn" type="button" id="btnCloseAp" data-i18n="banner.close">Close SoftAP</button>
@@ -1621,6 +1621,15 @@ Edge e-paper · 1600×1200
             <button class="btn solid" type="button" id="btnAuthSave" data-i18n="sys.auth_save">Update credentials</button>
             <button class="btn" type="button" id="btnLogout" data-i18n="sys.logout">Sign out</button>
           </div>
+          <div style="border-top:1px solid var(--line);margin-top:16px;padding-top:12px">
+            <div class="row"><label style="min-width:110px" data-i18n="sys.ap_wifi">Hotspot Wi-Fi</label><span class="meta-val grow" id="secApInfo" style="font-size:13px">—</span></div>
+            <div class="row"><label style="min-width:110px" data-i18n="sys.ap_pass">Hotspot password</label><input class="ghost grow" id="secApPass" type="password" maxlength="63" data-i18n-placeholder="sys.ap_pass_ph" autocomplete="new-password"></div>
+            <div class="row"><label style="min-width:110px" data-i18n="sys.ap_pass2">Confirm hotspot password</label><input class="ghost grow" id="secApPass2" type="password" maxlength="63" autocomplete="new-password"></div>
+            <div class="actions">
+              <button class="btn solid" type="button" id="btnApPassSave" data-i18n="sys.ap_pass_save">Save hotspot password</button>
+              <button class="btn" type="button" id="btnApPassReset" data-i18n="sys.ap_pass_reset">Reset to 12345678</button>
+            </div>
+          </div>
         </div>
 
         <div class="sys-block sys-block--danger">
@@ -1753,7 +1762,7 @@ const I18N = {
 zh:{
   "preview.tag":"显示预览 · 六色 / 布局","preview.phone":"手机","preview.tablet":"平板","preview.desktop":"桌面",
   "nav.overview":"概览","nav.network":"网络","nav.display":"显示","nav.system":"系统",
-  "banner.title":"配网热点已开启","banner.desc":"SSID 为 EK410_xxxxxx（设备 MAC 后缀，与设备名 EK410-deviceId 不同）；密码 12345678。配置中保持开启，可主动关闭。","banner.close":"关闭热点","banner.ble":"改用 BLE","toast.ap_closed":"热点已关闭","toast.ap_lost":"热点已关闭或连接断开，请改连家里 Wi‑Fi 后用设备 IP 打开。","toast.ble_start":"正在开启 BLE 配网…","toast.ble_ok":"BLE 已开启，请用 NeoLink 连接","toast.ble_busy":"MQTT 正忙（大图遥测），请稍后再开 SoftAP/BLE","toast.mqtt_busy":"MQTT 正忙，配置未保存，请稍后再试","toast.mqtt_saved_softap":"配置已保存，请先连接上游 Wi‑Fi","toast.mqtt_softap_connect":"已保存，正在连接 MQTT…","toast.mqtt_wait":"正在连接 MQTT，请稍候…","toast.mqtt_wait_progress":"正在连接 MQTT…（约 {0} 秒）","toast.mqtt_softap_pause":"连接中：热点网页可能短暂无响应，请稍候…","toast.mqtt_ok":"MQTT 已连接","toast.mqtt_fail":"MQTT 未连接","toast.mqtt_infra":"MQTT 后台未就绪，请重启设备","toast.mqtt_outcome_pending":"仍在连接或网页曾短暂中断，请看概览 MQTT 状态","toast.mqtt_save_unknown":"网页短暂中断，请看概览是否已连接，勿连点","toast.mqtt_warn_port":"端口与协议可能不匹配，仍要保存吗？","toast.sleep_deferred_ap":"已保存；SoftAP 开启时休眠暂不生效，关热点后自动排程","toast.sleep_deferred_sta":"已保存；连上家里 Wi‑Fi 后开始计时休眠（一直连不上则最多约 10 分钟后休眠）","toast.ota_downloading":"正在下载固件，请勿断电…","toast.ota_failed":"固件升级失败","toast.img_unreadable":"无法解码这张图片，请换 PNG 或 JPG","toast.display_done":"刷屏完成","toast.display_fail":"刷屏失败，请查看事件日志","toast.ota_pending":"OTA 待确认：请保持联网直至状态消失",
+  "banner.title":"配网热点已开启","banner.desc":"SSID 为 EK410_xxxxxx（设备 MAC 后缀，与设备名 EK410-deviceId 不同）；默认密码 12345678。配置中保持开启，可主动关闭。","banner.close":"关闭热点","banner.ble":"改用 BLE","toast.ap_closed":"热点已关闭","toast.ap_lost":"热点已关闭或连接断开，请改连家里 Wi‑Fi 后用设备 IP 打开。","toast.ble_start":"正在开启 BLE 配网…","toast.ble_ok":"BLE 已开启，请用 NeoLink 连接","toast.ble_busy":"MQTT 正忙（大图遥测），请稍后再开 SoftAP/BLE","toast.mqtt_busy":"MQTT 正忙，配置未保存，请稍后再试","toast.mqtt_saved_softap":"配置已保存，请先连接上游 Wi‑Fi","toast.mqtt_softap_connect":"已保存，正在连接 MQTT…","toast.mqtt_wait":"正在连接 MQTT，请稍候…","toast.mqtt_wait_progress":"正在连接 MQTT…（约 {0} 秒）","toast.mqtt_softap_pause":"连接中：热点网页可能短暂无响应，请稍候…","toast.mqtt_ok":"MQTT 已连接","toast.mqtt_fail":"MQTT 未连接","toast.mqtt_infra":"MQTT 后台未就绪，请重启设备","toast.mqtt_outcome_pending":"仍在连接或网页曾短暂中断，请看概览 MQTT 状态","toast.mqtt_save_unknown":"网页短暂中断，请看概览是否已连接，勿连点","toast.mqtt_warn_port":"端口与协议可能不匹配，仍要保存吗？","toast.sleep_deferred_ap":"已保存；SoftAP 开启时休眠暂不生效，关热点后自动排程","toast.sleep_deferred_sta":"已保存；连上家里 Wi‑Fi 后开始计时休眠（一直连不上则最多约 10 分钟后休眠）","toast.ota_downloading":"正在下载固件，请勿断电…","toast.ota_failed":"固件升级失败","toast.img_unreadable":"无法解码这张图片，请换 PNG 或 JPG","toast.display_done":"刷屏完成","toast.display_fail":"刷屏失败，请查看事件日志","toast.ota_pending":"OTA 待确认：请保持联网直至状态消失",
   "prov.title":"配网方式","prov.hint":"SoftAP 与 BLE 二选一。先连家里 Wi‑Fi，再保存/测试 MQTT；连接时页面可能短暂无响应。","prov.open_ap":"开启 SoftAP","prov.open_ble":"开启 BLE（NeoLink）",
   "ov.mqtt_paused":"MQTT 需先连家里 Wi‑Fi","ov.mqtt_heap":"MQTT 堆不足推迟","ov.mqtt_web_first":"配网页优先，MQTT 即将恢复","ov.mqtt_connecting":"MQTT 连接中","ov.bat_na":"电量不可用",
   "ov.wlan_off":"WLAN 未连接","ov.wlan_on":"WLAN 已连接","ov.mqtt_off":"MQTT 未连接","ov.mqtt_on":"MQTT 已连接","ov.ap_on":"热点开启","ov.ap_off":"热点关闭",
@@ -1820,12 +1829,14 @@ zh:{
   "toast.push":"刷到屏幕","toast.quant_push":"量化后刷屏","img.demo_title":"示例图 · 上传后替换","img.demo_sub":"切换「墨水六色」查看量化效果",
   "auth.checking":"正在检查访问状态…","auth.setup_title":"初始化管理员账号","auth.setup_desc":"首次使用请设置本地控制台的用户名与密码（至少 8 位）。忘记密码可通过长按 MAIN+PAGE 6 秒恢复出厂清除。","auth.sta_title":"需要通过热点初始化密码","auth.sta_desc":"设备尚未设置管理员密码。为保证局域网安全，请长按设备 MAIN 键 2.5 秒开启 SoftAP 热点并访问 http://192.168.4.1 完成初始化。","auth.disabled_title":"局域网 HTTP 已禁用","auth.disabled_desc":"该设备已关闭局域网 Web 访问，请长按设备 MAIN 键 2.5 秒进入 SoftAP 热点管理。","auth.login_title":"登录 EK410 控制台","auth.login_desc":"请输入管理员用户名和密码以继续。","auth.user":"用户名","auth.pass":"密码","auth.pass2":"确认密码","auth.pass_ph":"至少 8 位字符","auth.setup_btn":"保存并进入","auth.login_btn":"登录","auth.retry":"重新检测","auth.err_user":"用户名需 1–32 位可打印字符（不含空格和冒号）","auth.err_pass_len":"密码需 8–64 位可打印字符","auth.err_pass_match":"两次输入的密码不一致","auth.err_cur":"请填写当前密码","auth.err_bad_creds":"用户名或密码错误","auth.err_rate":"失败次数过多，请 10 秒后再试",
   "sys.sec_security":"安全","sys.lan_http":"局域网 HTTP","sys.lan_http_hint":"开启后可通过局域网 IP 访问网页和接口；关闭后仅物理按 MAIN 键开启 SoftAP 时开放 HTTP，不影响 MQTT。","sys.lan_http_on":"开启","sys.lan_http_off":"关闭","sys.lan_http_confirm":"关闭后当前局域网网页将断开，之后需长按 MAIN 键进 SoftAP 或通过 MQTT 重新开启。确认关闭？","sys.cur_pass":"当前密码","sys.new_pass":"新密码","sys.auth_save":"更新账号密码","sys.logout":"退出登录",
-  "toast.auth_saved":"账号密码已更新","toast.lan_http_on":"已开启局域网 HTTP","toast.lan_http_off_lan":"已关闭局域网 HTTP，页面即将断开","toast.lan_http_off_ap":"已保存：关闭 SoftAP 后局域网 HTTP 将停止"
+  "sys.ap_wifi":"配网热点","sys.ap_pass":"热点密码","sys.ap_pass2":"确认热点密码","sys.ap_pass_ph":"8–63 位可打印字符","sys.ap_pass_save":"更新热点密码","sys.ap_pass_reset":"恢复默认 (12345678)","sys.ap_pass_default":"默认 (12345678)","sys.ap_pass_custom":"已自定义","sys.ap_pass_confirm":"当前正通过配网热点连接，修改热点密码后 Wi‑Fi 将断开，需使用新密码重连。确认保存？","sys.ap_pass_reset_confirm":"当前正通过配网热点连接，恢复默认密码 12345678 后 Wi‑Fi 将断开，需重连热点。确认恢复？",
+  "toast.auth_saved":"账号密码已更新","toast.lan_http_on":"已开启局域网 HTTP","toast.lan_http_off_lan":"已关闭局域网 HTTP，页面即将断开","toast.lan_http_off_ap":"已保存：关闭 SoftAP 后局域网 HTTP 将停止",
+  "toast.ap_pass_saved":"热点密码已保存，下次开启 SoftAP 生效","toast.ap_pass_reloading":"热点密码已更新，SoftAP 即将重启，请用新密码重连","toast.ap_pass_reloading_lan":"热点密码已更新，当前 SoftAP 已重载","toast.ap_pass_reset":"已恢复默认热点密码 12345678","toast.ap_pass_reset_reloading":"已恢复默认热点密码 12345678，SoftAP 即将重启，请重连","toast.ap_pass_reset_reloading_lan":"已恢复默认热点密码 12345678，当前 SoftAP 已重载","toast.ap_pass_err_len":"热点密码需 8–63 位可打印 ASCII 字符","toast.ap_pass_err_match":"两次输入的热点密码不一致"
 },
 en:{
   "preview.tag":"Display preview · 6-color / layout","preview.phone":"Phone","preview.tablet":"Tablet","preview.desktop":"Desktop",
   "nav.overview":"Overview","nav.network":"Network","nav.display":"Display","nav.system":"System",
-  "banner.title":"SoftAP is on","banner.desc":"SSID EK410_xxxxxx (MAC suffix — not the EK410-deviceId name); password 12345678. Stays on while configuring.","banner.close":"Close SoftAP","banner.ble":"Use BLE","toast.ap_closed":"Hotspot closed","toast.ap_lost":"Hotspot closed or link lost. Rejoin home Wi‑Fi and open the device IP.","toast.ble_start":"Starting BLE provisioning…","toast.ble_ok":"BLE on — connect with NeoLink","toast.ble_busy":"MQTT busy (large telemetry) — retry SoftAP/BLE later","toast.mqtt_busy":"MQTT busy — config not saved, retry shortly","toast.mqtt_saved_softap":"Saved — join upstream Wi‑Fi first","toast.mqtt_softap_connect":"Saved — connecting MQTT…","toast.mqtt_wait":"Connecting MQTT…","toast.mqtt_wait_progress":"Connecting MQTT… (~{0}s left)","toast.mqtt_softap_pause":"Connecting — SoftAP page may pause briefly…","toast.mqtt_ok":"MQTT connected","toast.mqtt_fail":"MQTT not connected","toast.mqtt_infra":"MQTT backend not ready — reboot device","toast.mqtt_outcome_pending":"Still connecting or page paused — check overview MQTT status","toast.mqtt_save_unknown":"Page paused briefly — check overview; do not tap again","toast.mqtt_warn_port":"Port and protocol may mismatch. Save anyway?","toast.sleep_deferred_ap":"Saved; sleep waits until SoftAP closes","toast.sleep_deferred_sta":"Saved; sleep starts when home Wi‑Fi is up (at most ~10 min if it never connects)","toast.ota_downloading":"Downloading firmware — keep the device powered…","toast.ota_failed":"Firmware update failed","toast.img_unreadable":"Cannot decode this image — try PNG or JPG","toast.display_done":"Display refresh done","toast.display_fail":"Display failed — check event log","toast.ota_pending":"OTA pending verify — stay online until cleared",
+  "banner.title":"SoftAP is on","banner.desc":"SSID EK410_xxxxxx (MAC suffix — not the EK410-deviceId name); default password 12345678. Stays on while configuring.","banner.close":"Close SoftAP","banner.ble":"Use BLE","toast.ap_closed":"Hotspot closed","toast.ap_lost":"Hotspot closed or link lost. Rejoin home Wi‑Fi and open the device IP.","toast.ble_start":"Starting BLE provisioning…","toast.ble_ok":"BLE on — connect with NeoLink","toast.ble_busy":"MQTT busy (large telemetry) — retry SoftAP/BLE later","toast.mqtt_busy":"MQTT busy — config not saved, retry shortly","toast.mqtt_saved_softap":"Saved — join upstream Wi‑Fi first","toast.mqtt_softap_connect":"Saved — connecting MQTT…","toast.mqtt_wait":"Connecting MQTT…","toast.mqtt_wait_progress":"Connecting MQTT… (~{0}s left)","toast.mqtt_softap_pause":"Connecting — SoftAP page may pause briefly…","toast.mqtt_ok":"MQTT connected","toast.mqtt_fail":"MQTT not connected","toast.mqtt_infra":"MQTT backend not ready — reboot device","toast.mqtt_outcome_pending":"Still connecting or page paused — check overview MQTT status","toast.mqtt_save_unknown":"Page paused briefly — check overview; do not tap again","toast.mqtt_warn_port":"Port and protocol may mismatch. Save anyway?","toast.sleep_deferred_ap":"Saved; sleep waits until SoftAP closes","toast.sleep_deferred_sta":"Saved; sleep starts when home Wi‑Fi is up (at most ~10 min if it never connects)","toast.ota_downloading":"Downloading firmware — keep the device powered…","toast.ota_failed":"Firmware update failed","toast.img_unreadable":"Cannot decode this image — try PNG or JPG","toast.display_done":"Display refresh done","toast.display_fail":"Display failed — check event log","toast.ota_pending":"OTA pending verify — stay online until cleared",
   "prov.title":"Provisioning","prov.hint":"SoftAP and BLE are alternatives. Join home Wi‑Fi first, then save/test MQTT; the page may pause briefly while connecting.","prov.open_ap":"Open SoftAP","prov.open_ble":"Open BLE (NeoLink)",
   "ov.mqtt_paused":"MQTT needs home Wi‑Fi","ov.mqtt_heap":"MQTT deferred (heap)","ov.mqtt_web_first":"SoftAP web first — MQTT resumes soon","ov.mqtt_connecting":"MQTT connecting","ov.bat_na":"Battery N/A",
   "ov.wlan_off":"WLAN disconnected","ov.wlan_on":"WLAN connected","ov.mqtt_off":"MQTT disconnected","ov.mqtt_on":"MQTT connected","ov.ap_on":"Hotspot on","ov.ap_off":"Hotspot off",
@@ -1892,7 +1903,9 @@ en:{
   "toast.push":"Push to screen","toast.quant_push":"Quantize & push","img.demo_title":"Sample · replace by upload","img.demo_sub":"Switch to E‑ink 6 to see quantization",
   "auth.checking":"Checking access…","auth.setup_title":"Initialize admin account","auth.setup_desc":"First-time setup: create a username and password (min 8 chars) for the local web console. Factory reset (hold MAIN+PAGE 6 s) clears it if forgotten.","auth.sta_title":"Setup required on SoftAP","auth.sta_desc":"Admin credentials are not set yet. Hold MAIN for 2.5 s to open SoftAP and complete initial setup at http://192.168.4.1.","auth.disabled_title":"LAN HTTP disabled","auth.disabled_desc":"LAN HTTP access is disabled on this unit. Hold MAIN for 2.5 s to manage it over SoftAP.","auth.login_title":"Sign in to EK410","auth.login_desc":"Enter the admin username and password to continue.","auth.user":"Username","auth.pass":"Password","auth.pass2":"Confirm password","auth.pass_ph":"At least 8 characters","auth.setup_btn":"Save & continue","auth.login_btn":"Sign in","auth.retry":"Retry","auth.err_user":"Username must be 1–32 printable chars (no space or ':')","auth.err_pass_len":"Password must be 8–64 printable chars","auth.err_pass_match":"Passwords do not match","auth.err_cur":"Enter current password","auth.err_bad_creds":"Invalid username or password","auth.err_rate":"Too many attempts — retry in 10 s",
   "sys.sec_security":"Security","sys.lan_http":"LAN HTTP","sys.lan_http_hint":"Allow web & HTTP API on LAN IP. When off, HTTP is only served on physical SoftAP; MQTT is unaffected.","sys.lan_http_on":"On","sys.lan_http_off":"Off","sys.lan_http_confirm":"Turning off LAN HTTP will disconnect this LAN session. Re-enable via SoftAP (hold MAIN) or MQTT. Continue?","sys.cur_pass":"Current password","sys.new_pass":"New password","sys.auth_save":"Update credentials","sys.logout":"Sign out",
-  "toast.auth_saved":"Credentials updated","toast.lan_http_on":"LAN HTTP enabled","toast.lan_http_off_lan":"LAN HTTP disabled — disconnecting","toast.lan_http_off_ap":"Saved: LAN HTTP will stay off after SoftAP closes"
+  "sys.ap_wifi":"Hotspot Wi-Fi","sys.ap_pass":"Hotspot password","sys.ap_pass2":"Confirm hotspot password","sys.ap_pass_ph":"8–63 printable ASCII chars","sys.ap_pass_save":"Save hotspot password","sys.ap_pass_reset":"Reset to 12345678","sys.ap_pass_default":"Default (12345678)","sys.ap_pass_custom":"Custom password","sys.ap_pass_confirm":"You are connected over SoftAP. Changing the hotspot password will disconnect this Wi‑Fi link; reconnect with the new password. Continue?","sys.ap_pass_reset_confirm":"You are connected over SoftAP. Resetting to default 12345678 will disconnect this Wi‑Fi link. Continue?",
+  "toast.auth_saved":"Credentials updated","toast.lan_http_on":"LAN HTTP enabled","toast.lan_http_off_lan":"LAN HTTP disabled — disconnecting","toast.lan_http_off_ap":"Saved: LAN HTTP will stay off after SoftAP closes",
+  "toast.ap_pass_saved":"Hotspot password saved for next SoftAP session","toast.ap_pass_reloading":"Hotspot password saved — SoftAP is restarting; reconnect with the new password","toast.ap_pass_reloading_lan":"Hotspot password updated — active SoftAP reloaded","toast.ap_pass_reset":"Hotspot password reset to 12345678","toast.ap_pass_reset_reloading":"Hotspot password reset to 12345678 — SoftAP is restarting; reconnect","toast.ap_pass_reset_reloading_lan":"Hotspot password reset to 12345678 — active SoftAP reloaded","toast.ap_pass_err_len":"Hotspot password must be 8–63 printable ASCII chars","toast.ap_pass_err_match":"Hotspot passwords do not match"
 }
 };
 /* Default English; missing keys fall back en → zh so UI never flips to Chinese by accident. */
@@ -1931,6 +1944,7 @@ function applyI18n(){
     b.classList.toggle('on', b.dataset.lang === lang);
   });
   if (typeof renderAuthGateText === 'function') renderAuthGateText();
+  if (typeof syncApPassUi === 'function') syncApPassUi();
   const md = $('mdText');
   if (md && !md.dataset.dirty) md.value = t('md.sample');
   if (typeof setWifiPassRequired === 'function' && typeof wifiSecure !== 'undefined') setWifiPassRequired(wifiSecure);
@@ -5878,11 +5892,28 @@ function syncLanHttpSeg(on){
   if(!box) return;
   box.querySelectorAll('button').forEach(b=>b.classList.toggle('on', (b.dataset.lan==='1')===_lanHttpEnabled));
 }
+let _apSsid='';
+let _apPassCustom=false;
+function syncApPassUi(){
+  const info=$('secApInfo');
+  if(info){
+    const badge=_apPassCustom?t('sys.ap_pass_custom'):t('sys.ap_pass_default');
+    info.textContent=(_apSsid?(_apSsid+' · '):'')+badge;
+  }
+  const rst=$('btnApPassReset');
+  if(rst) rst.disabled=!_apPassCustom;
+}
+function validSoftApPassword(p){
+  return typeof p==='string' && /^[\x20-\x7e]{8,63}$/.test(p);
+}
 async function loadSecurity(){
   try{
     const s=await get('/api/v1/system/getSecurityParam');
     syncLanHttpSeg(s.lanHttpEnabled!==false);
     if($('secUser')&&s.username) $('secUser').value=s.username;
+    _apSsid=s.softApSsid||'';
+    _apPassCustom=!!s.softApPassCustom;
+    syncApPassUi();
   }catch(_){}
 }
 if($('lanHttpSeg')){
@@ -5928,6 +5959,53 @@ if($('btnAuthSave')){
       toast(t('toast.auth_saved'));
     }catch(e){ toast(e.message||'save failed', 4000); }
     finally{ busy($('btnAuthSave'),0); }
+  };
+}
+if($('btnApPassSave')){
+  $('btnApPassSave').onclick=async()=>{
+    const p1=($('secApPass')&&$('secApPass').value)||'';
+    const p2=($('secApPass2')&&$('secApPass2').value)||'';
+    if(!validSoftApPassword(p1)){ toast(t('toast.ap_pass_err_len'), 3500); return; }
+    if(p1!==p2){ toast(t('toast.ap_pass_err_match'), 3000); return; }
+    let isAp=softapKnownUp;
+    try{ const st=await get('/api/v1/system/authStatus'); isAp=!!st.softap; }catch(_){}
+    if(isAp && !await ask(t('sys.ap_wifi'), t('sys.ap_pass_confirm'))) return;
+    busy($('btnApPassSave'),1);
+    try{
+      const r=await post('/api/v1/system/setSecurityParam',{softApPass:p1});
+      if($('secApPass')) $('secApPass').value='';
+      if($('secApPass2')) $('secApPass2').value='';
+      _apPassCustom=!!r.softApPassCustom;
+      if(r.softApReloading){
+        const msg=!r.softApPassCustom
+          ? (isAp?t('toast.ap_pass_reset_reloading'):t('toast.ap_pass_reset_reloading_lan'))
+          : (isAp?t('toast.ap_pass_reloading'):t('toast.ap_pass_reloading_lan'));
+        toast(msg, isAp?4500:3000);
+      }else{
+        toast(r.softApPassCustom?t('toast.ap_pass_saved'):t('toast.ap_pass_reset'), 2500);
+      }
+    }catch(e){ toast(e.message||'save failed', 4000); }
+    finally{ busy($('btnApPassSave'),0); syncApPassUi(); }
+  };
+}
+if($('btnApPassReset')){
+  $('btnApPassReset').onclick=async()=>{
+    let isAp=softapKnownUp;
+    try{ const st=await get('/api/v1/system/authStatus'); isAp=!!st.softap; }catch(_){}
+    if(isAp && !await ask(t('sys.ap_wifi'), t('sys.ap_pass_reset_confirm'))) return;
+    busy($('btnApPassReset'),1);
+    try{
+      const r=await post('/api/v1/system/setSecurityParam',{resetSoftApPass:true});
+      if($('secApPass')) $('secApPass').value='';
+      if($('secApPass2')) $('secApPass2').value='';
+      _apPassCustom=!!r.softApPassCustom;
+      if(r.softApReloading){
+        toast(isAp?t('toast.ap_pass_reset_reloading'):t('toast.ap_pass_reset_reloading_lan'), isAp?4500:3000);
+      }else{
+        toast(t('toast.ap_pass_reset'), 2500);
+      }
+    }catch(e){ toast(e.message||'save failed', 4000); }
+    finally{ busy($('btnApPassReset'),0); syncApPassUi(); }
   };
 }
 if($('btnLogout')){

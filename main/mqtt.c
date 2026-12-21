@@ -173,12 +173,16 @@ static void mqtt_set_fail(const char *msg)
 /* After subscribe/ACL failure, do not arm the 3 s reconnect loop until the
  * broker config is saved again (mqtt_forget_error). */
 static bool s_subRefused;
+static uint32_t s_heapDeferCount;
+static uint32_t s_pauseDeferCount;
 
 void mqtt_forget_error(void)
 {
     /* Called when a new broker config is saved: the previous attempt's
      * failure is no longer a verdict on anything. */
     s_subRefused = false;
+    s_heapDeferCount = 0;
+    s_pauseDeferCount = 0;
     s_nextAttemptUs = 0;
     s_discAttempts = 0;
     mqtt_clear_fail();
@@ -1483,7 +1487,10 @@ static void mqtt_bringup_step(void)
         return;
     }
     if (wifi_ble_prov_busy() || mqtt_restart_blocked() || s_subRefused) {
-        /* Kick was consumed; BLE exit / OTA release / mqtt_forget_error restores. */
+        /* Keep a safety retry armed if blocked only by a transient hold/OTA. */
+        if (!s_subRefused && !wifi_ble_prov_busy() && wifi_sta_is_connected()) {
+            mqtt_arm_start_retry_us(3000000ULL);
+        }
         return;
     }
 
@@ -1519,6 +1526,11 @@ static void mqtt_bringup_step(void)
         int pr = wifi_httpd_pause_for_mqtt();
         if (pr < 0) {
             ESP_LOGW(TAG, "defer start — httpd pause incomplete");
+            s_pauseDeferCount++;
+            if (s_pauseDeferCount == 1 || (s_pauseDeferCount % 10) == 0) {
+                evtlog_event("MQTT", "defer httpd pause incomplete #%u",
+                             (unsigned)s_pauseDeferCount);
+            }
             /* Drop sticky pause claim so SoftAP/LAN httpd can self-heal. */
             wifi_httpd_resume_after_mqtt();
             mqtt_set_fail("httpd pause incomplete");
@@ -1561,10 +1573,17 @@ static void mqtt_bringup_step(void)
     size_t free_heap = esp_get_free_heap_size();
     if (free_heap < MQTT_START_MIN_HEAP ||
         (peek.host[0] && !internal_heap_ready_for(need_stack))) {
+        size_t largest_int = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
         ESP_LOGW(TAG, "defer start — free %u largest_int %u need_stack %d softap=%d",
                  (unsigned)free_heap,
-                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                 (unsigned)largest_int,
                  need_stack, softap ? 1 : 0);
+        s_heapDeferCount++;
+        if (s_heapDeferCount == 1 || (s_heapDeferCount % 10) == 0) {
+            evtlog_event("MQTT", "defer heap #%u free=%u largest_int=%u need=%d",
+                         (unsigned)s_heapDeferCount, (unsigned)free_heap,
+                         (unsigned)largest_int, need_stack);
+        }
         mqtt_set_fail("deferred_heap");
         xSemaphoreGive(g_MQ.mutex);
         if (paused_httpd) {
@@ -1577,6 +1596,8 @@ static void mqtt_bringup_step(void)
         return;
     }
     if (mqtt_esp_start_locked()) {
+        s_heapDeferCount = 0;
+        s_pauseDeferCount = 0;
         mqtt_clear_fail();
         esp_timer_stop(s_telemetryTimer);
         esp_timer_start_periodic(s_telemetryTimer, TELEMETRY_PERIOD_US);
@@ -1765,7 +1786,7 @@ void mqtt_restore_after_temp_stop(void)
      * for the current handler. Blocking here (uploadFrame → epd_commit) deadlocks
      * both sides for seconds. One start attempt + retry timer is enough. */
     mqtt_start();
-    if (!mqtt_is_started()) {
+    if (!mqtt_is_started() && !s_bringupPending && !s_bringupActive) {
         mqtt_kick_start_retry(200);
         ESP_LOGW(TAG, "restore after temp stop: deferred to start-retry");
     }
@@ -1819,6 +1840,10 @@ void mqtt_start(void)
         return;
     }
     if (s_bringupActive) {
+        /* Never set s_bringupPending without giving s_bringupSem — an orphaned
+         * s_bringupPending after mqtt_bringup_step() returns would deadlock
+         * future mqtt_start() calls into re-arming 2 s retries forever. */
+        mqtt_arm_start_retry_us(500000ULL);
         return;
     }
     if (s_bringupPending) {

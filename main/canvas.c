@@ -6,11 +6,14 @@
  * framebuffer). Text supports UTF-8 Latin (Inter proportional) + CJK (16x16 GB2312 set).
  * QR payloads (max 2 per canvas) are encoded up-front with Nayuki qrcodegen.
  */
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
 #include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 #include "esp_log.h"
 #include "cJSON.h"
 #include "qrcodegen.h"
@@ -23,23 +26,18 @@
 
 #define TAG "-->CVS"
 
-/* QR payloads are encoded into cv->qr[] (inside the canvas struct, copied
- * with the render message); temp scratch is shared — serialize encode calls. */
-static uint8_t s_qrTemp[qrcodegen_BUFFER_LEN_MAX];
-static StaticSemaphore_t s_qrMuxBuf;
-static SemaphoreHandle_t s_qrMux;
-static portMUX_TYPE s_qrMuxInit = portMUX_INITIALIZER_UNLOCKED;
-
-static SemaphoreHandle_t qr_mux(void)
+/* QR scratch (~3.9 KB) is needed only briefly per encode — allocate in PSRAM on
+ * ESP32-C61 and free right after so internal DRAM stays free for Wi-Fi/MQTT. */
+static uint8_t *qr_tmp_alloc(void)
 {
-    if (!s_qrMux) {
-        taskENTER_CRITICAL(&s_qrMuxInit);
-        if (!s_qrMux) {
-            s_qrMux = xSemaphoreCreateMutexStatic(&s_qrMuxBuf);
-        }
-        taskEXIT_CRITICAL(&s_qrMuxInit);
+#ifdef ESP_PLATFORM
+    uint8_t *p = heap_caps_malloc(qrcodegen_BUFFER_LEN_MAX,
+                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p) {
+        return p;
     }
-    return s_qrMux;
+#endif
+    return malloc(qrcodegen_BUFFER_LEN_MAX);
 }
 
 static uint32_t latin_fallback_cp(uint32_t cp);
@@ -185,16 +183,16 @@ int canvas_parse_json(const cJSON *root, canvas_t *cv, char *errBuf, int errLen)
             if (!cJSON_IsString(t)) {
                 continue;
             }
-            SemaphoreHandle_t mux = qr_mux();
-            if (!mux || xSemaphoreTake(mux, pdMS_TO_TICKS(5000)) != pdTRUE) {
-                snprintf(errBuf, errLen, "qr encode busy");
+            uint8_t *qr_tmp = qr_tmp_alloc();
+            if (!qr_tmp) {
+                snprintf(errBuf, errLen, "qr OOM");
                 return -1;
             }
-            bool ok = qrcodegen_encodeText(t->valuestring, s_qrTemp,
+            bool ok = qrcodegen_encodeText(t->valuestring, qr_tmp,
                                            cv->qr[qrSlot], qrcodegen_Ecc_MEDIUM,
                                            qrcodegen_VERSION_MIN, CANVAS_QR_VERSION_MAX,
                                            qrcodegen_Mask_AUTO, true);
-            xSemaphoreGive(mux);
+            free(qr_tmp);
             if (!ok) {
                 snprintf(errBuf, errLen, "qr encode failed (payload > v%d?)", CANVAS_QR_VERSION_MAX);
                 return -1;
@@ -972,7 +970,7 @@ int canvas_fill_text_screen(canvas_t *cv, const char *const *lines, int line_cou
     return 0;
 }
 
-int canvas_fill_setup_screen(canvas_t *cv, const char *ssid)
+int canvas_fill_setup_screen(canvas_t *cv, const char *ssid, const char *pass)
 {
     if (!cv) {
         return -1;
@@ -981,16 +979,59 @@ int canvas_fill_setup_screen(canvas_t *cv, const char *ssid)
     cv->bg = 0x11; /* white */
 
     const char *ap = (ssid && ssid[0]) ? ssid : "EK410";
+    const char *pw = (pass && pass[0]) ? pass : "12345678";
     char lineSsid[80];
-    char linePass[48];
+    char linePass[80];
     snprintf(lineSsid, sizeof(lineSsid), "%s", ap);
-    snprintf(linePass, sizeof(linePass), "Password  12345678");
+    snprintf(linePass, sizeof(linePass), "Password  %s", pw);
 
-    /* Left column — large readable steps (landscape 1600x1200). */
+    /* Left column — large readable steps (landscape 1600x1200). Keep < 980px
+     * wide so text never reaches the right-side QR (qrX >= 1108). */
+    const int colMaxW = 980;
     setup_add_text(cv, 72, 64, 6, "SETUP");
     setup_add_text(cv, 72, 200, 3, "1. Join Wi-Fi");
     setup_add_text(cv, 72, 280, 4, lineSsid);
-    setup_add_text(cv, 72, 380, 4, linePass);
+    int passScale = 4;
+    while (passScale > 2 && measure_line_px(linePass, passScale) > colMaxW) {
+        passScale--;
+    }
+    if (measure_line_px(linePass, passScale) <= colMaxW) {
+        setup_add_text(cv, 72, 380, passScale, linePass);
+    } else {
+        /* Long custom passphrase: label + wrapped password within left column. */
+        int wrapScale = 2;
+        size_t pwLen = strlen(pw);
+        char l1[68] = {0}, l2[68] = {0};
+        for (int attempt = 0; attempt < 2; attempt++) {
+            size_t cut = 0;
+            memset(l1, 0, sizeof(l1));
+            memset(l2, 0, sizeof(l2));
+            for (size_t i = 0; i < pwLen && i + 1 < sizeof(l1); i++) {
+                l1[i] = pw[i];
+                l1[i + 1] = '\0';
+                if (measure_line_px(l1, wrapScale) > colMaxW) {
+                    l1[i] = '\0';
+                    break;
+                }
+                cut = i + 1;
+            }
+            if (cut == 0) {
+                cut = 1;
+                l1[0] = pw[0];
+                l1[1] = '\0';
+            }
+            snprintf(l2, sizeof(l2), "%s", pw + cut);
+            if (!l2[0] || measure_line_px(l2, wrapScale) <= colMaxW || wrapScale == 1) {
+                break;
+            }
+            wrapScale = 1;
+        }
+        setup_add_text(cv, 72, 360, 3, "Password:");
+        setup_add_text(cv, 72, 425, wrapScale, l1);
+        if (l2[0]) {
+            setup_add_text(cv, 72, 465, wrapScale, l2);
+        }
+    }
     setup_add_text(cv, 72, 520, 3, "2. Open setup page");
     setup_add_text(cv, 72, 600, 3, "http://192.168.4.1");
     setup_add_text(cv, 72, 720, 2, "or scan the QR code");
@@ -998,15 +1039,15 @@ int canvas_fill_setup_screen(canvas_t *cv, const char *ssid)
     /* Right — URL QR (works after the phone joins SoftAP). */
     static const char *kSetupUrl = "http://192.168.4.1";
     {
-        SemaphoreHandle_t mux = qr_mux();
-        if (!mux || xSemaphoreTake(mux, pdMS_TO_TICKS(5000)) != pdTRUE) {
-            ESP_LOGE(TAG, "setup QR encode busy");
+        uint8_t *qr_tmp = qr_tmp_alloc();
+        if (!qr_tmp) {
+            ESP_LOGE(TAG, "setup QR OOM");
             return -1;
         }
-        bool ok = qrcodegen_encodeText(kSetupUrl, s_qrTemp, cv->qr[0], qrcodegen_Ecc_MEDIUM,
+        bool ok = qrcodegen_encodeText(kSetupUrl, qr_tmp, cv->qr[0], qrcodegen_Ecc_MEDIUM,
                                        qrcodegen_VERSION_MIN, CANVAS_QR_VERSION_MAX,
                                        qrcodegen_Mask_AUTO, true);
-        xSemaphoreGive(mux);
+        free(qr_tmp);
         if (!ok) {
             ESP_LOGE(TAG, "setup QR encode failed");
             return -1;

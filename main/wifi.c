@@ -43,7 +43,6 @@
 #include "ota.h"
 
 #define TAG "-->WIFI"
-#define AP_PASS "12345678"
 #define STA_CONNECT_TIMEOUT_MS 20000
 #define SOFTAP_IDLE_MS         (2 * 60 * 1000)
 #define BLE_PROV_IDLE_MS       (2 * 60 * 1000) /* also PAGE / session.close / SoftAP */
@@ -173,6 +172,7 @@ static void httpd_arm_retry(int left);
 static void httpd_wait_heap_for_start(void);
 static void wifi_led_apply_idle_state(void);
 static void softap_close_internal(void);
+static esp_err_t softap_apply_config(void);
 
 /* Heavy SoftAP/BLE/httpd work must not run inside esp_timer: it freezes every
  * other timer and risks overflowing the timer task stack. */
@@ -185,6 +185,7 @@ enum {
     WIFI_BG_AP_OPEN = 6,
     WIFI_BG_BLE_OPEN = 7,
     WIFI_BG_HTTPD_SYNC = 8,
+    WIFI_BG_SOFTAP_RELOAD = 9,
 };
 #define WIFI_BG_STACK 6144
 #define WIFI_BG_Q_LEN 8
@@ -201,7 +202,8 @@ static void wifi_bg_post(int cmd)
     }
     /* Close/open must not vanish under load — brief block; others stay async. */
     const bool critical = (cmd == WIFI_BG_AP_CLOSE || cmd == WIFI_BG_BLE_CLOSE ||
-                           cmd == WIFI_BG_AP_OPEN || cmd == WIFI_BG_BLE_OPEN);
+                           cmd == WIFI_BG_AP_OPEN || cmd == WIFI_BG_BLE_OPEN ||
+                           cmd == WIFI_BG_SOFTAP_RELOAD);
     TickType_t wait = critical ? pdMS_TO_TICKS(100) : 0;
     if (xQueueSend(s_wifiBgQ, &cmd, wait) != pdTRUE) {
         ESP_LOGW(TAG, "wifi_bg queue full (cmd %d)", cmd);
@@ -257,6 +259,17 @@ static void wifi_bg_worker(void *arg)
             wifi_bg_run_httpd_retry();
         } else if (cmd == WIFI_BG_HTTPD_SYNC) {
             wifi_bg_run_httpd_sync();
+        } else if (cmd == WIFI_BG_SOFTAP_RELOAD) {
+            prov_state_lock();
+            if (s_softapUp && !wifi_ble_prov_busy()) {
+                esp_err_t err = softap_apply_config();
+                if (err == ESP_OK) {
+                    (void)esp_wifi_deauth_sta(0);
+                }
+                evtlog_event("WIFI", "SoftAP password reloaded (%s)",
+                             err == ESP_OK ? "ok" : esp_err_to_name(err));
+            }
+            prov_state_unlock();
         }
     }
 }
@@ -1526,11 +1539,14 @@ static uint8_t softap_pick_channel(void)
 static esp_err_t softap_apply_config(void)
 {
     char ssid[32];
+    char pass[CFG_SOFTAP_PASS_MAX + 2];
     wifi_get_ap_ssid(ssid, sizeof(ssid));
+    cfg_get_softap_pass(pass, sizeof(pass));
 
     wifi_config_t ap = { 0 };
     strlcpy((char *)ap.ap.ssid, ssid, sizeof(ap.ap.ssid));
-    strlcpy((char *)ap.ap.password, AP_PASS, sizeof(ap.ap.password));
+    strlcpy((char *)ap.ap.password, pass, sizeof(ap.ap.password));
+    memset(pass, 0, sizeof(pass));
     ap.ap.ssid_len = strlen(ssid);
     ap.ap.channel = softap_pick_channel();
     ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
@@ -1573,9 +1589,12 @@ static void softap_present_setup_guide_if_needed(void)
     if (app_epd_setup_screen_async(ap) != 0) {
         ESP_LOGW(TAG, "setup screen queue failed — fallback text");
         char line1[64];
-        char line2[48];
+        char line2[80];
+        char pass[CFG_SOFTAP_PASS_MAX + 2];
+        cfg_get_softap_pass(pass, sizeof(pass));
         snprintf(line1, sizeof(line1), "1. Join WiFi: %s", ap);
-        snprintf(line2, sizeof(line2), "pass %s", AP_PASS);
+        snprintf(line2, sizeof(line2), "pass %s", pass);
+        memset(pass, 0, sizeof(pass));
         const char *lines[] = { line1, line2, "2. Open http://192.168.4.1" };
         app_epd_boot_screen_async("EK410 SETUP", lines, 3);
     }
@@ -1745,7 +1764,9 @@ void wifi_softap_open(void)
     wifi_get_ap_ssid(ssid, sizeof(ssid));
     evtlog_event("WIFI", "SoftAP up ssid=%s", ssid);
     ESP_LOGI(TAG, "SoftAP up: %s / %s -> http://192.168.4.1/ (idle %ds)",
-             ssid, AP_PASS, SOFTAP_IDLE_MS / 1000);
+             ssid,
+             cfg_softap_pass_is_custom() ? "(custom)" : CFG_SOFTAP_PASS_DEFAULT,
+             SOFTAP_IDLE_MS / 1000);
     softap_present_setup_guide_if_needed();
     prov_state_unlock();
 }
@@ -1871,6 +1892,11 @@ uint32_t wifi_get_ap_ip_u32(void)
 void wifi_httpd_sync_bg(void)
 {
     wifi_bg_post(WIFI_BG_HTTPD_SYNC);
+}
+
+void wifi_softap_reload_bg(void)
+{
+    wifi_bg_post(WIFI_BG_SOFTAP_RELOAD);
 }
 
 /**

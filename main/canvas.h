@@ -65,7 +65,7 @@ int app_epd_canvas_async(const canvas_t *cv, const char *mqtt_ack_cmd);
 
 /* SoftAP setup layout: large text (SSID/pass/URL) + QR for http://192.168.4.1.
  * Returns 0 on success. */
-int canvas_fill_setup_screen(canvas_t *cv, const char *ssid);
+int canvas_fill_setup_screen(canvas_t *cv, const char *ssid, const char *pass);
 
 /* Boot/status layout: centered title + body lines. Returns 0 on success. */
 int canvas_fill_boot_screen(canvas_t *cv, const char *title,

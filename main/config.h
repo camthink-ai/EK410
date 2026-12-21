@@ -60,10 +60,15 @@ typedef struct {
     char mac[FACTORY_MAC_HEX_LEN + 1]; /* normalized 12 lowercase hex chars when custom MAC is set */
 } factoryInfo_t;
 
+#define CFG_SOFTAP_PASS_DEFAULT "12345678"
+#define CFG_SOFTAP_PASS_MIN     8
+#define CFG_SOFTAP_PASS_MAX     63
+
 /* Local HTTP authentication & LAN HTTP toggle (NVS namespace "epcfg"). */
 typedef struct {
     bool authConfigured;
     bool lanHttpEnabled; /* default true */
+    bool softApPassCustom; /* true when NVS epcfg/appass holds a custom 8..63 password */
     char username[33];
     uint8_t salt[16];
     uint8_t hash[32];
@@ -212,6 +217,10 @@ esp_err_t cfg_set_auth_credentials(const char *username,
                                    const uint8_t salt[16],
                                    const uint8_t hash[32]);
 esp_err_t cfg_set_lan_http_enabled(bool enabled);
+void cfg_get_softap_pass(char *out, size_t len);
+bool cfg_softap_pass_is_custom(void);
+/** Persist custom SoftAP WPA2-PSK (8..63 printable ASCII) or reset when NULL/empty. */
+esp_err_t cfg_set_softap_pass(const char *pass);
 
 #ifdef __cplusplus
 }

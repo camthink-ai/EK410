@@ -17,6 +17,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/uart.h"
+#include "esp_heap_caps.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -39,7 +40,8 @@
 #define FCLI_LINE_MAX    320
 
 static bool s_started;
-static char s_rxLine[FCLI_LINE_MAX];
+static char *s_rxLine;
+static factory_cli_cmd_t *s_cmd;
 static size_t s_rxLen;
 
 static void send_json_obj(cJSON *obj)
@@ -121,6 +123,8 @@ static void handle_info(void)
 
     char cid[64] = {0};
     cfg_mqtt_client_id(cid, sizeof(cid));
+    char ap_pass[CFG_SOFTAP_PASS_MAX + 2] = {0};
+    cfg_get_softap_pass(ap_pass, sizeof(ap_pass));
 
     int bat_mv = battery_read_mv();
     int bat_pct = (bat_mv >= 0) ? battery_soc_from_mv(bat_mv) : -1;
@@ -134,7 +138,8 @@ static void handle_info(void)
         cJSON_AddStringToObject(obj, "mac", sta_colon);
         cJSON_AddStringToObject(obj, "efuseMac", efuse_colon);
         cJSON_AddStringToObject(obj, "softApSsid", ap_ssid);
-        cJSON_AddStringToObject(obj, "softApPass", "12345678");
+        cJSON_AddStringToObject(obj, "softApPass", ap_pass);
+        cJSON_AddBoolToObject(obj, "softApPassCustom", cfg_softap_pass_is_custom());
         cJSON_AddStringToObject(obj, "bleName", ble_name);
         cJSON_AddStringToObject(obj, "deviceId", dev.deviceId);
         cJSON_AddStringToObject(obj, "clientId", cid);
@@ -142,6 +147,7 @@ static void handle_info(void)
         cJSON_AddNumberToObject(obj, "batteryMv", bat_mv);
         cJSON_AddNumberToObject(obj, "batteryPct", bat_pct);
     }
+    memset(ap_pass, 0, sizeof(ap_pass));
     send_json_obj(obj);
 }
 
@@ -309,15 +315,16 @@ static void handle_set(factory_cli_cmd_t *cmd)
 
 static void dispatch_line(const char *line)
 {
-    /* Static to save ~460 B on the 3 KB factory_cli task stack (single-task serial). */
-    static factory_cli_cmd_t s_cmd;
-    factory_cli_parse_line(line, &s_cmd);
+    if (!s_cmd) {
+        return;
+    }
+    factory_cli_parse_line(line, s_cmd);
 
-    switch (s_cmd.kind) {
+    switch (s_cmd->kind) {
     case FACTORY_CMD_IGNORE:
         return;
     case FACTORY_CMD_ERROR:
-        reply_err(NULL, s_cmd.err);
+        reply_err(NULL, s_cmd->err);
         return;
     case FACTORY_CMD_PING: {
         cJSON *obj = cJSON_CreateObject();
@@ -334,7 +341,7 @@ static void dispatch_line(const char *line)
         return;
     case FACTORY_CMD_SET:
     case FACTORY_CMD_SET_JSON:
-        handle_set(&s_cmd);
+        handle_set(s_cmd);
         return;
     case FACTORY_CMD_FACTORY_RESET: {
         esp_err_t err = cfg_factory_reset();
@@ -419,7 +426,7 @@ static void factory_cli_task(void *arg)
             if (overflow) {
                 continue;
             }
-            if (s_rxLen + 1 < sizeof(s_rxLine)) {
+            if (s_rxLen + 1 < FCLI_LINE_MAX) {
                 s_rxLine[s_rxLen++] = (char)ch;
             } else {
                 overflow = true;
@@ -431,6 +438,26 @@ static void factory_cli_task(void *arg)
 void factory_cli_start(void)
 {
     if (s_started) {
+        return;
+    }
+    if (!s_rxLine) {
+        s_rxLine = heap_caps_calloc(1, FCLI_LINE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_rxLine) {
+            s_rxLine = calloc(1, FCLI_LINE_MAX);
+        }
+    }
+    if (!s_cmd) {
+        s_cmd = heap_caps_calloc(1, sizeof(*s_cmd), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_cmd) {
+            s_cmd = calloc(1, sizeof(*s_cmd));
+        }
+    }
+    if (!s_rxLine || !s_cmd) {
+        free(s_rxLine);
+        s_rxLine = NULL;
+        free(s_cmd);
+        s_cmd = NULL;
+        ESP_LOGW(TAG, "factory_cli buffer alloc failed");
         return;
     }
     /* TX buffer size 0 keeps blocking ROM/VFS TX so ESP_LOG & printf stay synchronous. */

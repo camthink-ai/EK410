@@ -267,6 +267,46 @@ def main():
           "ESP_MAC_WIFI_STA" in ble_name_fn and "ESP_MAC_WIFI_SOFTAP" not in ble_name_fn and
           "ESP_MAC_WIFI_STA" in ble_adv_fn and "ESP_MAC_WIFI_SOFTAP" not in ble_adv_fn)
 
+    # 19. Internal DRAM headroom guards (prevent post-display_url deferred_heap)
+    canvas_c = read("main/canvas.c")
+    config_c = read("main/config.c")
+    render_stack_m = re.search(r"#define\s+RENDER_TASK_STACK\s+(\d+)", epd_c)
+    mqtt_start_fn = fn_body(mqtt_c, r"void\s+mqtt_start\s*\(")
+    bringup_active_m = re.search(r"if\s*\(\s*s_bringupActive\s*\)\s*\{([^}]*)\}", mqtt_start_fn)
+    check("QR scratch and MQTT CA buffers are not statically placed in internal DRAM",
+          "static uint8_t s_qrTemp[" not in canvas_c and
+          "static char s_mqtt_ca[" not in config_c)
+    check("RENDER_TASK_STACK stays <= 12288 to preserve internal DRAM headroom",
+          render_stack_m is not None and int(render_stack_m.group(1)) <= 12288)
+    check("mqtt_start arms retry without orphaning s_bringupPending when s_bringupActive is true",
+          bringup_active_m is not None and
+          "mqtt_arm_start_retry_us" in bringup_active_m.group(1) and
+          "s_bringupPending = true" not in bringup_active_m.group(1))
+
+    # 20. Customizable SoftAP password (no hardcoded AP_PASS, safe logging, live reload)
+    check("wifi.c uses cfg_get_softap_pass without hardcoded AP_PASS",
+          re.search(r"\bAP_PASS\b", wifi_c) is None and "cfg_get_softap_pass(" in wifi_c)
+    sec_fn = fn_body(http_c, r"static\s+esp_err_t\s+set_security_param_handle\s*\(")
+    check("set_security_param_handle supports softApPass/resetSoftApPass and schedules HTTP_PROV_AP_RELOAD",
+          "softApPass" in sec_fn and "resetSoftApPass" in sec_fn and
+          "HTTP_PROV_AP_RELOAD" in sec_fn)
+    set_ap_fn = fn_body(config_c, r"esp_err_t\s+cfg_set_softap_pass\s*\(")
+    set_ap_logs = "\n".join(re.findall(r"ESP_LOG[A-Z]\s*\([^;]+;", set_ap_fn))
+    set_ap_logs_safe = re.sub(r'"[^"]*"', '""', set_ap_logs)
+    set_ap_logs_safe = re.sub(r"\bstrlen\s*\(\s*pass\s*\)", "", set_ap_logs_safe)
+    check("cfg_set_softap_pass never logs plaintext password",
+          "ESP_LOGI" in set_ap_fn and re.search(r"\bpass\b", set_ap_logs_safe) is None)
+    bg_worker_fn = fn_body(wifi_c, r"static\s+void\s+wifi_bg_worker\s*\(")
+    reload_m = re.search(r"WIFI_BG_SOFTAP_RELOAD\)\s*\{(.+?)\n\s*\}\s*\n\s*\}\s*\n\}", bg_worker_fn, re.S)
+    check("WIFI_BG_SOFTAP_RELOAD locks prov_state and deauths stale clients",
+          reload_m is not None and
+          "prov_state_lock()" in reload_m.group(1) and
+          "prov_state_unlock()" in reload_m.group(1) and
+          "esp_wifi_deauth_sta(0)" in reload_m.group(1))
+    check("cfg_set_softap_pass normalizes default password to reset",
+          "CFG_SOFTAP_PASS_DEFAULT" in set_ap_fn and
+          "strcmp(pass, CFG_SOFTAP_PASS_DEFAULT) == 0" in set_ap_fn)
+
     if failed:
         print("FAIL " + ", ".join(failed))
         print(f"RESULT: fail - {len(failed)}/{checks} firmware invariants broken")

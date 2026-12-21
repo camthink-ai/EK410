@@ -63,6 +63,7 @@ void wifi_softap_touch(void);
  *  httpd worker (stop waits for the handler → deadlock). */
 void wifi_softap_open_bg(void);
 void wifi_softap_close_bg(void);
+void wifi_softap_reload_bg(void);
 void wifi_ble_prov_open_bg(void);
 void wifi_ble_prov_close_bg(void);
 /** True when port 80 HTTP should be running (SoftAP active or LAN HTTP enabled). */

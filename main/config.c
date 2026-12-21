@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "evtlog.h"
 #include "nvs_flash.h"
 #include "nvs.h"
@@ -35,6 +36,24 @@ static factoryInfo_t g_factory = {0};
 static securityAttr_t s_sec = { .lanHttpEnabled = true };
 static portMUX_TYPE s_cfgMux = portMUX_INITIALIZER_UNLOCKED;
 static volatile int s_powerModeCache = POWER_MODE_ALWAYS;
+
+static bool softap_pass_valid(const char *s)
+{
+    if (!s) {
+        return false;
+    }
+    size_t len = strlen(s);
+    if (len < CFG_SOFTAP_PASS_MIN || len > CFG_SOFTAP_PASS_MAX) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c > 0x7e) {
+            return false;
+        }
+    }
+    return true;
+}
 
 static void security_load_cache(void)
 {
@@ -59,6 +78,14 @@ static void security_load_cache(void)
                 loaded.authConfigured = true;
             }
         }
+        char ap_tmp[CFG_SOFTAP_PASS_MAX + 2] = {0};
+        size_t aplen = sizeof(ap_tmp);
+        if (nvs_get_str(h, "appass", ap_tmp, &aplen) == ESP_OK &&
+            softap_pass_valid(ap_tmp) &&
+            strcmp(ap_tmp, CFG_SOFTAP_PASS_DEFAULT) != 0) {
+            loaded.softApPassCustom = true;
+        }
+        memset(ap_tmp, 0, sizeof(ap_tmp));
         nvs_close(h);
     }
     portENTER_CRITICAL(&s_cfgMux);
@@ -282,9 +309,36 @@ int mqtt_default_port(int transport)
     return (transport == MQTT_TRANSPORT_TLS) ? 8883 : 1883;
 }
 
-/* MQTTS custom CA — BSS, not stack (see MQTT_CA_PEM_MAX note in config.h). */
-static char s_mqtt_ca[MQTT_CA_PEM_MAX];
+/* MQTTS custom CA — PSRAM-backed on demand (3 KB kept out of internal DRAM). */
+static char *s_mqtt_ca;
 static bool s_mqtt_ca_loaded;
+
+static char *mqtt_ca_buf_ensure(void)
+{
+    portENTER_CRITICAL(&s_cfgMux);
+    char *existing = s_mqtt_ca;
+    portEXIT_CRITICAL(&s_cfgMux);
+    if (existing) {
+        return existing;
+    }
+    char *buf = heap_caps_calloc(1, MQTT_CA_PEM_MAX,
+                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) {
+        buf = calloc(1, MQTT_CA_PEM_MAX);
+    }
+    if (!buf) {
+        return NULL;
+    }
+    portENTER_CRITICAL(&s_cfgMux);
+    if (!s_mqtt_ca) {
+        s_mqtt_ca = buf;
+        buf = NULL;
+    }
+    existing = s_mqtt_ca;
+    portEXIT_CRITICAL(&s_cfgMux);
+    free(buf);
+    return existing;
+}
 
 static void mqtt_ca_load_from_nvs(void)
 {
@@ -300,10 +354,15 @@ static void mqtt_ca_load_from_nvs(void)
         nvs_get_str(h, "mqca", tmp, &len);
         nvs_close(h);
     }
+    char *buf = (tmp[0] != '\0') ? mqtt_ca_buf_ensure() : NULL;
     portENTER_CRITICAL(&s_cfgMux);
     if (!s_mqtt_ca_loaded) {
-        strlcpy(s_mqtt_ca, tmp, sizeof(s_mqtt_ca));
-        s_mqtt_ca_loaded = true;
+        if (buf && tmp[0] != '\0') {
+            strlcpy(buf, tmp, MQTT_CA_PEM_MAX);
+            s_mqtt_ca_loaded = true;
+        } else if (tmp[0] == '\0') {
+            s_mqtt_ca_loaded = true;
+        }
     }
     portEXIT_CRITICAL(&s_cfgMux);
     free(tmp);
@@ -317,7 +376,10 @@ const char *cfg_mqtt_ca_pem(void)
     if (!loaded) {
         mqtt_ca_load_from_nvs();
     }
-    return s_mqtt_ca;
+    portENTER_CRITICAL(&s_cfgMux);
+    const char *ret = s_mqtt_ca ? s_mqtt_ca : "";
+    portEXIT_CRITICAL(&s_cfgMux);
+    return ret;
 }
 
 esp_err_t cfg_set_mqtt_ca_pem(const char *pem)
@@ -328,22 +390,18 @@ esp_err_t cfg_set_mqtt_ca_pem(const char *pem)
     if (!loaded) {
         mqtt_ca_load_from_nvs();
     }
-    /* Heap — do not put MQTT_CA_PEM_MAX on the httpd / sys_evt stack. */
-    char *prev = malloc(MQTT_CA_PEM_MAX);
-    if (!prev) {
-        return ESP_ERR_NO_MEM;
-    }
-    portENTER_CRITICAL(&s_cfgMux);
-    strlcpy(prev, s_mqtt_ca, MQTT_CA_PEM_MAX);
-    portEXIT_CRITICAL(&s_cfgMux);
     if (!pem) {
         pem = "";
+    }
+
+    char *buf = (pem[0] != '\0') ? mqtt_ca_buf_ensure() : NULL;
+    if (pem[0] != '\0' && !buf) {
+        return ESP_ERR_NO_MEM;
     }
 
     nvs_handle_t h;
     esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
     if (err != ESP_OK) {
-        free(prev);
         ESP_LOGE(TAG, "mqtt CA nvs_open: %s", esp_err_to_name(err));
         return err;
     }
@@ -353,16 +411,19 @@ esp_err_t cfg_set_mqtt_ca_pem(const char *pem)
     }
     nvs_close(h);
     if (err != ESP_OK) {
-        free(prev);
         ESP_LOGE(TAG, "mqtt CA persist failed: %s", esp_err_to_name(err));
         return err;
     }
     portENTER_CRITICAL(&s_cfgMux);
-    strlcpy(s_mqtt_ca, pem, sizeof(s_mqtt_ca));
+    if (pem[0] != '\0' && buf) {
+        strlcpy(buf, pem, MQTT_CA_PEM_MAX);
+    } else if (s_mqtt_ca) {
+        s_mqtt_ca[0] = '\0';
+    }
     s_mqtt_ca_loaded = true;
+    size_t saved_len = s_mqtt_ca ? strlen(s_mqtt_ca) : 0;
     portEXIT_CRITICAL(&s_cfgMux);
-    free(prev);
-    ESP_LOGI(TAG, "mqtt CA PEM saved (%u bytes)", (unsigned)strlen(s_mqtt_ca));
+    ESP_LOGI(TAG, "mqtt CA PEM saved (%u bytes)", (unsigned)saved_len);
     return ESP_OK;
 }
 
@@ -1131,7 +1192,9 @@ esp_err_t cfg_factory_reset(void)
         nvs_close(h);
     }
     portENTER_CRITICAL(&s_cfgMux);
-    s_mqtt_ca[0] = '\0';
+    if (s_mqtt_ca) {
+        s_mqtt_ca[0] = '\0';
+    }
     s_mqtt_ca_loaded = true;
     s_bleIdleSec = 0;
     s_bleIdleLoaded = true;
@@ -1237,5 +1300,69 @@ esp_err_t cfg_set_lan_http_enabled(bool enabled)
     s_sec.lanHttpEnabled = enabled;
     portEXIT_CRITICAL(&s_cfgMux);
     ESP_LOGI(TAG, "lanHttpEnabled=%d", enabled ? 1 : 0);
+    return ESP_OK;
+}
+
+void cfg_get_softap_pass(char *out, size_t len)
+{
+    if (!out || len == 0) {
+        return;
+    }
+    char tmp[CFG_SOFTAP_PASS_MAX + 2] = {0};
+    bool ok = false;
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
+        size_t n = sizeof(tmp);
+        if (nvs_get_str(h, "appass", tmp, &n) == ESP_OK && softap_pass_valid(tmp)) {
+            ok = true;
+        }
+        nvs_close(h);
+    }
+    strlcpy(out, ok ? tmp : CFG_SOFTAP_PASS_DEFAULT, len);
+    memset(tmp, 0, sizeof(tmp));
+}
+
+bool cfg_softap_pass_is_custom(void)
+{
+    portENTER_CRITICAL(&s_cfgMux);
+    bool custom = s_sec.softApPassCustom;
+    portEXIT_CRITICAL(&s_cfgMux);
+    return custom;
+}
+
+esp_err_t cfg_set_softap_pass(const char *pass)
+{
+    bool reset = (!pass || pass[0] == '\0' || strcmp(pass, CFG_SOFTAP_PASS_DEFAULT) == 0);
+    if (!reset && !softap_pass_valid(pass)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "appass nvs_open: %s", esp_err_to_name(err));
+        return err;
+    }
+    if (reset) {
+        err = nvs_erase_key(h, "appass");
+        if (err == ESP_ERR_NVS_NOT_FOUND) {
+            err = ESP_OK;
+        }
+    } else {
+        err = nvs_set_str(h, "appass", pass);
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "appass persist failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    portENTER_CRITICAL(&s_cfgMux);
+    s_sec.softApPassCustom = !reset;
+    portEXIT_CRITICAL(&s_cfgMux);
+    ESP_LOGI(TAG, "softap pass %s (len=%u)",
+             reset ? "reset to default" : "updated",
+             reset ? (unsigned)strlen(CFG_SOFTAP_PASS_DEFAULT) : (unsigned)strlen(pass));
     return ESP_OK;
 }

@@ -8,7 +8,7 @@
 
 [![Platform](https://img.shields.io/badge/platform-ESP32--C61-blue)]()
 [![ESP-IDF](https://img.shields.io/badge/ESP--IDF-5.5-orange)]()
-[![Version](https://img.shields.io/badge/version-1.3.17-blue)](VERSION)
+[![Version](https://img.shields.io/badge/version-1.3.18-blue)](VERSION)
 [![License](https://img.shields.io/badge/license-Dual--License-red)](LICENSE)
 
 **CamThink** 7.09″ Spectra 6 电子墨水屏固件。
@@ -20,7 +20,7 @@
 | **产品** | EK410 · CamThink 电子墨水屏 |
 | **主控** | ESP32-C61HR2 · 16MB Flash · 2MB PSRAM |
 | **面板** | Spectra 6 · 逻辑 1600×1200（网页亦可 1200×1600）· 六色 |
-| **固件** | [`VERSION`](VERSION) → **1.3.17** |
+| **固件** | [`VERSION`](VERSION) → **1.3.18** |
 | **平台** | [NeoMind](https://wiki.camthink.ai) · 设备类型 `ek410_Eink` |
 | **源码** | [github.com/camthink-ai/EK410](https://github.com/camthink-ai/EK410) |
 
@@ -68,7 +68,7 @@ MQTT / 唤醒 URL 仍走设备侧 `displayUrl`（固件逻辑坐标仍为横屏�
 
 | 操作 | 行为 |
 |------|------|
-| **MAIN** 长按约 2.5s | 开 SoftAP（`EK410_<MAC6>` / `12345678` → `http://192.168.4.1`）· 蓝 |
+| **MAIN** 长按约 2.5s | 开 SoftAP（`EK410_<MAC6>` / 默认 `12345678`，可在「系统 → 安全」修改与重置 → `http://192.168.4.1`）· 蓝 |
 | **MAIN** 短按 | 热点或 BLE 开着时退出；否则只重新布防 CYCLE 在线窗 |
 | **PAGE** 长按约 2.5s | 进入 / 退出 BLE CT-Prov · 青 |
 | **MAIN+PAGE** 按住约 2.5s 松手 | 关机（深睡；**仅 MAIN** 可唤醒） |
@@ -150,12 +150,12 @@ EK410/
 | [`VERSION`](VERSION) | 权威版本号 |
 | [`main/version.h`](main/version.h) | 固件内嵌 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 发布说明 |
-| Git tag | `v1.3.17` |
+| Git tag | `v1.3.18` |
 
 ```bash
 python3 tools/bump_version.py --check
-python3 tools/bump_version.py 1.3.17
-git tag -a v1.3.17 -m "EK410 v1.3.17"
+python3 tools/bump_version.py 1.3.18
+git tag -a v1.3.18 -m "EK410 v1.3.18"
 ```
 
 ---

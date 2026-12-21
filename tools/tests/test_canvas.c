@@ -212,7 +212,7 @@ static void test_proportional_latin_and_layouts(void)
     /* 5. SoftAP setup screen bounds: inside [0, 1600) x [0, 1200) and no QR overlap */
     {
         static canvas_t cv;
-        expect(canvas_fill_setup_screen(&cv, "EK410_603839") == 0,
+        expect(canvas_fill_setup_screen(&cv, "EK410_603839", NULL) == 0,
                "canvas_fill_setup_screen succeeds");
         int qr_x = -1, qr_y = -1, qr_w = 0, qr_h = 0;
         for (int i = 0; i < cv.count; i++) {
@@ -243,6 +243,76 @@ static void test_proportional_latin_and_layouts(void)
         }
         expect(bounds_ok, "setup screen all items inside 1600x1200");
         expect(no_qr_overlap, "setup screen text does not overlap QR");
+
+        /* Long 63-char custom passphrase must also stay inside left column & bounds */
+        static canvas_t cv_long;
+        expect(canvas_fill_setup_screen(
+                   &cv_long, "EK410_603839",
+                   "CamThink_VeryLong_Custom_SoftAP_Passphrase_2026_1234567890_ABCD") == 0,
+               "canvas_fill_setup_screen long custom pass succeeds");
+        int l_qr_x = -1, l_qr_y = -1, l_qr_w = 0, l_qr_h = 0;
+        for (int i = 0; i < cv_long.count; i++) {
+            if (cv_long.items[i].type == CI_QR) {
+                l_qr_x = cv_long.items[i].x;
+                l_qr_y = cv_long.items[i].y;
+                l_qr_w = (cv_long.items[i].qrSize + 8) * cv_long.items[i].scale;
+                l_qr_h = l_qr_w;
+            }
+        }
+        int l_bounds_ok = 1;
+        int l_no_qr_overlap = 1;
+        for (int i = 0; i < cv_long.count; i++) {
+            const canvas_item_t *it = &cv_long.items[i];
+            int w = (it->type == CI_QR) ? l_qr_w : it->w;
+            int h = (it->type == CI_QR) ? l_qr_h : it->h;
+            if (it->x < 0 || it->y < 0 || it->x + w > 1600 || it->y + h > 1200) {
+                l_bounds_ok = 0;
+            }
+            if (it->type == CI_TEXT && l_qr_x > 0) {
+                int overlap_x = (it->x < l_qr_x + l_qr_w) && (it->x + w > l_qr_x);
+                int overlap_y = (it->y < l_qr_y + l_qr_h) && (it->y + h > l_qr_y);
+                if (overlap_x && overlap_y) {
+                    l_no_qr_overlap = 0;
+                }
+            }
+        }
+        expect(l_bounds_ok, "setup screen (long pass) inside 1600x1200");
+        expect(l_no_qr_overlap, "setup screen (long pass) does not overlap QR");
+
+        /* Worst-case 63 widest Latin glyphs ('W') must still fit inside 1600x1200 without QR overlap */
+        static canvas_t cv_wide;
+        expect(canvas_fill_setup_screen(
+                   &cv_wide, "EK410_603839",
+                   "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW") == 0,
+               "canvas_fill_setup_screen 63xW pass succeeds");
+        int w_qr_x = -1, w_qr_y = -1, w_qr_w = 0, w_qr_h = 0;
+        for (int i = 0; i < cv_wide.count; i++) {
+            if (cv_wide.items[i].type == CI_QR) {
+                w_qr_x = cv_wide.items[i].x;
+                w_qr_y = cv_wide.items[i].y;
+                w_qr_w = (cv_wide.items[i].qrSize + 8) * cv_wide.items[i].scale;
+                w_qr_h = w_qr_w;
+            }
+        }
+        int w_bounds_ok = 1;
+        int w_no_qr_overlap = 1;
+        for (int i = 0; i < cv_wide.count; i++) {
+            const canvas_item_t *it = &cv_wide.items[i];
+            int w = (it->type == CI_QR) ? w_qr_w : it->w;
+            int h = (it->type == CI_QR) ? w_qr_h : it->h;
+            if (it->x < 0 || it->y < 0 || it->x + w > 1600 || it->y + h > 1200) {
+                w_bounds_ok = 0;
+            }
+            if (it->type == CI_TEXT && w_qr_x > 0) {
+                int overlap_x = (it->x < w_qr_x + w_qr_w) && (it->x + w > w_qr_x);
+                int overlap_y = (it->y < w_qr_y + w_qr_h) && (it->y + h > w_qr_y);
+                if (overlap_x && overlap_y) {
+                    w_no_qr_overlap = 0;
+                }
+            }
+        }
+        expect(w_bounds_ok, "setup screen (63xW) inside 1600x1200");
+        expect(w_no_qr_overlap, "setup screen (63xW) does not overlap QR");
     }
 
     /* 6. Boot screen layout centered and inside 1600x1200 */
