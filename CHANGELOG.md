@@ -11,6 +11,47 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versioning follo
 ## [Unreleased]
 
 
+## [1.3.19] — 2026-12-28
+
+### Added
+
+- **Direct deep-sleep button hold provisioning (Option 3, `main/main.c`, `main/button.c`).**
+  - On deep-sleep wake (`ESP_RST_DEEPSLEEP`), short **MAIN** / **PAGE** press or timer wake remains reconnect-only, and `MAIN+PAGE` power-off remains **MAIN**-wake-only.
+  - Sustained **PAGE** hold `>= 2.5s` from wake jumps directly into BLE CT-Prov (cyan); sustained **MAIN** hold `>= 2.5s` jumps directly into SoftAP (blue), skipping STA join and `wakeUrl` fetch.
+  - Uses `esp_log_timestamp()` (wall ms since ROM boot instead of `esp_timer`, which lags ~1.06s behind bootloader + PSRAM test), runs early before `last_frame_init()` / `app_epd_init()` / `wifi_open()`, includes 60ms release debounce + 400ms both-key guard, and suppresses gestures via `button_ignore_until_release()` until both keys release.
+  - Defers direct wake provisioning via a 250ms one-shot `esp_timer` (`boot_prov`) to `wifi_bg_worker` so `main_task` exits and frees its 8 KB internal DRAM stack before NimBLE + BLE-warm Wi-Fi + `ct_ble` worker start (~8 KB contiguous internal RAM headroom).
+
+### Fixed
+
+- **BLE CT-Prov protocol, radio coex, and cross-chain provisioning hardening (`main/ct_prov.c`, `main/ct_prov_ble.c`, `main/wifi.c`, `main/http.c`, `main/sleep.c`, `main/mqtt.c`).**
+  - Validated all Wi-Fi / MQTT sections upfront in `op_config_set()` before mutating Wi-Fi or NVS, with non-blocking rollback on runtime failure (`wifi_sta_disconnect_and_clear()` in BLE, `wifi_sta_reconnect_saved(0)` in SoftAP/LAN).
+  - Added PSRAM-preferred `op_scan()` cache (30s TTL, generation invalidation on prov close via `s_scanCacheGen`, and clamped cursor offset preventing 64-bit negative truncation), aborted scans promptly on `WIFI_STA_ABORT_BIT`, and kept default active scan dwell when Bluetooth is enabled (eliminates ESP-IDF BT+Wi-Fi scan warning).
+  - Deferred BLE/SoftAP session close until strictly after response transmission (`ct_prov_handle_json_ex()`, `s_postCloseTimer` created upfront in `ct_prov_ble_start()`, cancelled on new write / dequeued job, guarded with `s_linkMux` alongside `s_wifiSavedInSession` / `s_mqttSavedInSession`).
+  - Allowed empty encrypted `D2C` GATT read, unblocked `s_ind_done` on disconnect, terminated failed encryption with `BLE_ERR_AUTH_FAIL`, drained `s_job_q` before waiting for `s_worker`, and reset `s_want_up` on start errors.
+  - Broke recursive `wifi_softap_open() -> wifi_ble_prov_close() -> wifi_softap_open()` handoff with `s_bleCloseForSoftap`; balanced BT/Wi-Fi coex during BLE STA associate and honored caller timeout; added `ota_busy()` refusal to both `wifi_ble_prov_enter()` and `wifi_softap_open()`; fixed `softap_open_abort()` to restore saved STA and re-arm sleep window via `sleep_on_prov_closed()`.
+  - Hardened `http.c` (`calloc` scan buffer, Wi-Fi password length validation, `wifi_ble_prov_busy()`, `s_provActionMux`), `sleep.c` (`prov_window_busy()`), and `mqtt.c` (`mqtt_status_detail()`).
+- **Eliminated `ESP_RST_PANIC` when entering BLE during active `wakeUrl` / proxy HTTPS fetch (`main/app_epd.c`, `main/wifi.c`).**
+  - Added `net_fetch_aborted()`, `app_epd_net_fetch_busy()`, and `app_epd_wait_net_fetch_idle(8000)` so BLE entry waits for live `esp_http_client`/mbedTLS transfers to unwind cleanly before Wi-Fi teardown (keeping the previous frame intact). On wait timeout (before teardown), `wifi_ble_prov_enter()` resets `s_bleEntering` without prematurely restarting `httpd`/`mqtt`.
+- **Expanded `tools/tests/test_firmware_invariants.py` to 98 regression invariants** covering BLE, SoftAP, sleep, EPD, direct wake hold, and post-review fixes.
+
+#### 中文
+
+- **新增深睡长按直进配网（方案 3，`main/main.c`、`main/button.c`）**
+  - 深睡唤醒（`ESP_RST_DEEPSLEEP`）下，短按 `MAIN` / `PAGE` 或定时唤醒仍仅重连不自动开配网，`MAIN+PAGE` 关机仍仅支持 `MAIN` 唤醒。
+  - 从深睡起持续按住 **`PAGE` ≥ 2.5s** 直接进入 BLE CT-Prov（青灯），持续按住 **`MAIN` ≥ 2.5s** 直接进入 SoftAP（蓝灯），跳过 STA 联网与 `wakeUrl` 拉取。
+  - 改用 `esp_log_timestamp()` 计算自 ROM 唤醒的真实耗时（规避 `esp_timer` 约 1.06s 的 bootloader + PSRAM 自检偏移），在 `last_frame_init()` / `app_epd_init()` / `wifi_open()` 之前检测，带 60ms 松手消抖、400ms 双键保护及 `button_ignore_until_release()` 松手前手势屏蔽。
+  - 通过 `250ms` 单次定时器 `boot_prov` 投递至 `wifi_bg_worker`，等 `app_main()` 返回并释放 `main_task` 的 8 KB 内部 DRAM 栈后再启动 NimBLE、BLE-warm Wi-Fi 与 `ct_ble` worker（实测剩余约 8 KB 连续内部 RAM）。
+- **BLE CT-Prov 与跨链路配网全面加固（`main/ct_prov.c`、`main/ct_prov_ble.c`、`main/wifi.c`、`main/http.c`、`main/sleep.c`、`main/mqtt.c`）**
+  - `op_config_set()` 在修改 Wi-Fi / NVS 前完成 Wi-Fi 与 MQTT 全段预校验，失败时采用非阻塞回滚（BLE 下 `wifi_sta_disconnect_and_clear()`，SoftAP/LAN 下 `wifi_sta_reconnect_saved(0)`）。
+  - `op_scan()` 增加 PSRAM 优先的分页缓存（30s TTL、`s_scanCacheGen` 代际失效与游标上限钳位防 64 位截断），支持 `WIFI_STA_ABORT_BIT` 快速中止，并保留蓝牙开启时的驱动默认主动扫描 dwell（消除 ESP-IDF 告警）。
+  - `session.close` 与配置保存后的关窗严格延后至响应/indication 发送完成后执行；`s_postCloseTimer` 改为启动时一次性创建，会话保存标志统一纳入 `s_linkMux` 保护，新任务出队自动取消待触发定时器。
+  - 支持加密空读 `D2C`、断连立即唤醒 `s_ind_done`、加密失败返回 `BLE_ERR_AUTH_FAIL` 断开、停止前排空 `s_job_q`；将 BLE → SoftAP 切换改为迭代 handoff，为 `wifi_ble_prov_enter()` 与 `wifi_softap_open()` 补齐 `ota_busy()` 拒绝保护，修复 `softap_open_abort()` 恢复 STA 与休眠窗口。
+  - 同步加固 `http.c`、`sleep.c`、`mqtt.c` 相关跨链路保护。
+- **修复 `wakeUrl` / 代理 HTTPS 拉图过程中长按进 BLE 触发 `ESP_RST_PANIC`**
+  - 新增 `net_fetch_aborted()` 与 `app_epd_wait_net_fetch_idle(8000)`，确保 Wi-Fi 卸载前安全中止活跃 TLS 请求并保留当前画面；若等待超时（尚未拆 Wi-Fi），不再误调用 `ble_enter_restore()` 重起 `httpd`/`mqtt`。
+- **自动化不变量检查扩展至 98 条**（`tools/tests/test_firmware_invariants.py`）。
+
+
 ## [1.3.18] — 2026-12-21
 
 ### Added

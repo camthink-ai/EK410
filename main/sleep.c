@@ -786,9 +786,9 @@ static bool sleep_enter(bool main_only, const char *ack_cmd)
         evtlog_event("SLP", "ignored — ota busy");
         return false;
     }
-    if (!main_only && wifi_softap_is_up()) {
-        ESP_LOGW(TAG, "sleep_now ignored — SoftAP provisioning is up");
-        evtlog_event("SLP", "ignored — softap up");
+    if (!main_only && prov_window_busy()) {
+        ESP_LOGW(TAG, "sleep_now ignored — provisioning window is busy");
+        evtlog_event("SLP", "ignored — prov busy");
         return false;
     }
 
@@ -827,9 +827,8 @@ static bool sleep_enter(bool main_only, const char *ack_cmd)
         ESP_LOGI(TAG, "power_off — closing SoftAP first");
         wifi_softap_close();
     }
-    if (wifi_ble_prov_is_up()) {
-        ESP_LOGW(TAG, "%s: closing BLE first",
-                 main_only ? "power_off" : "sleep_now");
+    if (main_only && wifi_ble_prov_busy()) {
+        ESP_LOGW(TAG, "power_off: closing BLE first");
         /* Drop SoftAP-pending so wifi_ble_prov_close does not reopen SoftAP. */
         cfg_softap_pending_set(false);
         wifi_ble_prov_close();

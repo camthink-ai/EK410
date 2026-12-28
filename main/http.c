@@ -490,10 +490,14 @@ static esp_err_t get_wifi_param_handle(httpd_req_t *req)
 static esp_err_t scan_wifi_handle(httpd_req_t *req)
 {
     softap_touch();
-    wifi_scan_ap_t aps[WIFI_SCAN_MAX];
+    wifi_scan_ap_t *aps = calloc(WIFI_SCAN_MAX, sizeof(*aps));
+    if (!aps) {
+        return send_err(req, "oom");
+    }
     char err[64] = "";
     int n = wifi_scan(aps, WIFI_SCAN_MAX, err, sizeof(err));
     if (n < 0) {
+        free(aps);
         return send_err(req, err[0] ? err : "scan failed");
     }
     cJSON *obj = cJSON_CreateObject();
@@ -507,6 +511,7 @@ static esp_err_t scan_wifi_handle(httpd_req_t *req)
         cJSON_AddNumberToObject(ap, "authmode", aps[i].authmode);
         cJSON_AddItemToArray(arr, ap);
     }
+    free(aps);
     cJSON_AddNumberToObject(obj, "count", n);
     char *str = cJSON_PrintUnformatted(obj);
     esp_err_t res = send_json(req, str);
@@ -540,6 +545,11 @@ static esp_err_t set_wifi_param_handle(httpd_req_t *req)
     strlcpy(candidate.ssid, ssid->valuestring, sizeof(candidate.ssid));
     if (cJSON_IsString(pass)) {
         /* Explicit password — empty string means open network (do not refill). */
+        size_t plen = strlen(pass->valuestring);
+        if (plen != 0 && (plen < 8 || plen > 63)) {
+            cJSON_Delete(root);
+            return send_err(req, "password must be 8-63 chars");
+        }
         strlcpy(candidate.password, pass->valuestring, sizeof(candidate.password));
     } else {
         /* Omitted password → reuse NVS secret when SSID matches. */
@@ -819,6 +829,7 @@ typedef enum {
 } http_prov_action_t;
 
 static esp_timer_handle_t s_provActionTimer;
+static portMUX_TYPE s_provActionMux = portMUX_INITIALIZER_UNLOCKED;
 static volatile http_prov_action_t s_provActionKind;
 
 static void http_prov_action_dispatch(http_prov_action_t kind)
@@ -850,8 +861,10 @@ static void http_prov_action_dispatch(http_prov_action_t kind)
 static void http_prov_action_cb(void *arg)
 {
     (void)arg;
+    portENTER_CRITICAL(&s_provActionMux);
     http_prov_action_t kind = s_provActionKind;
     s_provActionKind = HTTP_PROV_NONE;
+    portEXIT_CRITICAL(&s_provActionMux);
     http_prov_action_dispatch(kind);
 }
 
@@ -868,10 +881,20 @@ static void http_schedule_prov_action(http_prov_action_t kind, int delay_ms)
         }
     }
     esp_timer_stop(s_provActionTimer);
+    portENTER_CRITICAL(&s_provActionMux);
+    http_prov_action_t prev = s_provActionKind;
     s_provActionKind = kind;
+    portEXIT_CRITICAL(&s_provActionMux);
+    if (prev != HTTP_PROV_NONE && prev != kind) {
+        ESP_LOGW(TAG, "replacing pending prov action %d with %d", (int)prev, (int)kind);
+    }
     uint64_t delay_us = (uint64_t)(delay_ms > 0 ? delay_ms : 1) * 1000ULL;
     if (esp_timer_start_once(s_provActionTimer, delay_us) != ESP_OK) {
-        s_provActionKind = HTTP_PROV_NONE;
+        portENTER_CRITICAL(&s_provActionMux);
+        if (s_provActionKind == kind) {
+            s_provActionKind = HTTP_PROV_NONE;
+        }
+        portEXIT_CRITICAL(&s_provActionMux);
         http_prov_action_dispatch(kind);
     }
 }
@@ -901,7 +924,7 @@ static esp_err_t open_softap_handle(httpd_req_t *req)
 
 static esp_err_t open_ble_handle(httpd_req_t *req)
 {
-    if (wifi_ble_prov_is_up()) {
+    if (wifi_ble_prov_busy()) {
         wifi_ble_prov_touch();
         return send_json(req, "{\"code\":0,\"msg\":\"already on\",\"bleProvUp\":true}");
     }

@@ -73,7 +73,7 @@ static void url_tls_release(void)
     /* Large HTTPS can leave httpd down and MQTT stopped. Restore LAN Web
      * first (non-SoftAP), then MQTT — SoftAP+STA must also restart MQTT
      * (bringup pauses httpd briefly); BLE exit restores itself. */
-    if (!wifi_sta_is_connected() || wifi_ble_prov_is_up()) {
+    if (!wifi_sta_is_connected() || wifi_ble_prov_busy()) {
         return;
     }
     vTaskDelay(pdMS_TO_TICKS(800));
@@ -223,8 +223,19 @@ static bool s_sleepHoldsLock;
 static volatile bool s_displayBusy;
 static bool s_lastDisplayOk = true;
 /* True while URL/proxy HTTP transfer runs without holding s_panelLock —
- * sleep_prepare waits for this so wifi_stop cannot cut the socket mid-body. */
+ * sleep_prepare and BLE enter wait for this so wifi_stop/teardown cannot
+ * cut the socket underneath live esp_http_client/mbedTLS. */
 static volatile bool s_netFetchBusy;
+
+static bool net_fetch_aborted(void)
+{
+    return !s_acceptJobs || wifi_ble_prov_busy();
+}
+
+static const char *net_fetch_abort_reason(void)
+{
+    return s_acceptJobs ? "BLE provisioning" : "sleep pending";
+}
 
 #define EPD_COLOR_WHITE 0x11
 
@@ -252,7 +263,7 @@ static int epd_commit_display_with(void (*while_busy)(void *ctx), void *ctx)
      * even when Display Done succeeded. Pause MQTT for the refresh unless
      * a caller already stopped it (URL TLS path holds mqtt_hold). */
     const bool need_pause =
-        !wifi_ble_prov_is_up() &&
+        !wifi_ble_prov_busy() &&
         (mqtt_is_started() || mqtt_is_connected());
     if (need_pause) {
         mqtt_hold();
@@ -277,7 +288,7 @@ static int epd_commit_display_with(void (*while_busy)(void *ctx), void *ctx)
 
     if (need_pause) {
         mqtt_release();
-        if (!wifi_ble_prov_is_up() && wifi_sta_is_connected()) {
+        if (!wifi_ble_prov_busy() && wifi_sta_is_connected()) {
             mqtt_restore_after_temp_stop();
         }
     }
@@ -1225,18 +1236,18 @@ static void epd_proxy_download(epd_proxy_job_t *job)
             return;
         }
     }
-    /* Busy before TLS teardown so sleep_prepare cannot wifi_stop mid-prepare. */
+    /* Busy before TLS teardown so sleep_prepare/BLE enter cannot wifi_stop mid-prepare. */
     s_netFetchBusy = true;
-    if (!s_acceptJobs) {
+    if (net_fetch_aborted()) {
         s_netFetchBusy = false;
-        snprintf(job->err, sizeof(job->err), "sleep pending");
+        snprintf(job->err, sizeof(job->err), "%s", net_fetch_abort_reason());
         return;
     }
     url_tls_prepare();
-    if (!s_acceptJobs) {
+    if (net_fetch_aborted()) {
         url_tls_release();
         s_netFetchBusy = false;
-        snprintf(job->err, sizeof(job->err), "sleep pending");
+        snprintf(job->err, sizeof(job->err), "%s", net_fetch_abort_reason());
         return;
     }
     esp_http_client_config_t cfg = {
@@ -1273,6 +1284,10 @@ static void epd_proxy_download(epd_proxy_job_t *job)
         s_netFetchBusy = false;
         return;
     }
+    if (net_fetch_aborted()) {
+        snprintf(job->err, sizeof(job->err), "%s", net_fetch_abort_reason());
+        goto out_close;
+    }
     if (status > 0 && (status < 200 || status >= 300)) {
         snprintf(job->err, sizeof(job->err), "HTTP status %d", status);
         goto out_close;
@@ -1301,10 +1316,10 @@ static void epd_proxy_download(epd_proxy_job_t *job)
     }
     size_t total = 0;
     while (total < cap) {
-        if (!s_acceptJobs) {
+        if (net_fetch_aborted()) {
             free(body);
             body_segs_free(seg);
-            snprintf(job->err, sizeof(job->err), "sleep pending");
+            snprintf(job->err, sizeof(job->err), "%s", net_fetch_abort_reason());
             goto out_close;
         }
         int want = (int)((cap - total) > PROXY_FETCH_CHUNK ? PROXY_FETCH_CHUNK : (cap - total));
@@ -1634,6 +1649,26 @@ bool app_epd_wait_idle(int timeout_ms)
     return true;
 }
 
+bool app_epd_net_fetch_busy(void)
+{
+    return s_netFetchBusy;
+}
+
+bool app_epd_wait_net_fetch_idle(int timeout_ms)
+{
+    const int64_t deadline_us =
+        (timeout_ms < 0) ? INT64_MAX
+                         : (esp_timer_get_time() + (int64_t)timeout_ms * 1000);
+    while (s_netFetchBusy) {
+        if (esp_timer_get_time() >= deadline_us) {
+            ESP_LOGW(TAG, "net fetch still busy after %d ms", timeout_ms);
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    return true;
+}
+
 bool app_epd_sleep_prepare(int timeout_ms)
 {
     if (!s_panelLock) {
@@ -1876,8 +1911,8 @@ int epd_url_frame(const char *url)
 {
     s_url_err[0] = '\0';
     s_urlTouchedPanel = false;
-    if (!s_acceptJobs) {
-        url_fail("sleep pending");
+    if (net_fetch_aborted()) {
+        url_fail(net_fetch_abort_reason());
         return -1;
     }
     {
@@ -1906,18 +1941,18 @@ int epd_url_frame(const char *url)
     const int64_t net_deadline = t0 + (int64_t)IMG_URL_NET_DEADLINE_MS * 1000;
     const int64_t decode_deadline = t0 + (int64_t)IMG_URL_DECODE_DEADLINE_MS * 1000;
 
-    /* Busy before TLS teardown so sleep_prepare cannot wifi_stop mid-prepare. */
+    /* Busy before TLS teardown so sleep_prepare/BLE enter cannot wifi_stop mid-prepare. */
     s_netFetchBusy = true;
-    if (!s_acceptJobs) {
+    if (net_fetch_aborted()) {
         s_netFetchBusy = false;
-        url_fail("sleep pending");
+        url_fail(net_fetch_abort_reason());
         return -1;
     }
     url_tls_prepare();
-    if (!s_acceptJobs) {
+    if (net_fetch_aborted()) {
         url_tls_release();
         s_netFetchBusy = false;
-        url_fail("sleep pending");
+        url_fail(net_fetch_abort_reason());
         return -1;
     }
     /* A JPEG or PNG body needs one contiguous PSRAM block, and a large file is
@@ -1975,6 +2010,10 @@ int epd_url_frame(const char *url)
             url_fail("http open/TLS fail");
             goto out;
         }
+    }
+    if (net_fetch_aborted()) {
+        url_fail(net_fetch_abort_reason());
+        goto out_close;
     }
     if (esp_timer_get_time() > net_deadline) {
         url_fail("URL net timeout");
@@ -2065,8 +2104,8 @@ int epd_url_frame(const char *url)
     size_t total = 0;
     size_t last_log = 0;
     while (total < cap) {
-        if (!s_acceptJobs) {
-            url_fail("sleep pending");
+        if (net_fetch_aborted()) {
+            url_fail(net_fetch_abort_reason());
             goto out_close;
         }
         if (esp_timer_get_time() > net_deadline) {
@@ -2124,8 +2163,8 @@ int epd_url_frame(const char *url)
         url_fail("empty download");
         goto out_close;
     }
-    if (!s_acceptJobs) {
-        url_fail("sleep pending");
+    if (net_fetch_aborted()) {
+        url_fail(net_fetch_abort_reason());
         goto out_close;
     }
     if (esp_timer_get_time() > decode_deadline) {

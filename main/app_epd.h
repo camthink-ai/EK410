@@ -87,6 +87,11 @@ bool app_epd_panel_ok(void);
  * cuts EPAD — cutting mid-DRF leaves striped/incomplete gaps on the glass. */
 bool app_epd_wait_idle(int timeout_ms);
 
+/** True while a URL/proxy HTTPS fetch is active without holding s_panelLock. */
+bool app_epd_net_fetch_busy(void);
+/** Wait up to timeout_ms for any active URL/proxy fetch to unwind cleanly. */
+bool app_epd_wait_net_fetch_idle(int timeout_ms);
+
 /**
  * Prepare for deep sleep: stop accepting new render/upload jobs, drop the
  * queue, then wait for any in-flight panel work and HOLD the panel lock.

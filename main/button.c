@@ -56,6 +56,12 @@ static StackType_t s_provStack[PROV_WORKER_STACK / sizeof(StackType_t)];
 static StaticTask_t s_provTcb;
 static TaskHandle_t s_provTask;
 static volatile bool s_provBusy;
+static volatile bool s_waitAllRelease;
+
+void button_ignore_until_release(void)
+{
+    s_waitAllRelease = true;
+}
 
 static void prov_worker(void *arg)
 {
@@ -195,9 +201,10 @@ static void button_task(void *arg)
     bool apFired = false, bleFired = false, factoryFired = false;
     bool leaveFired = false;
     bool pageWasDown = false;
-    bool prevMain = false, prevPage = false;
-    bool mainStable = false, pageStable = false;
-    bool mainCand = false, pageCand = false;
+    bool mainInit = main_down(), pageInit = page_down();
+    bool prevMain = mainInit, prevPage = pageInit;
+    bool mainStable = mainInit, pageStable = pageInit;
+    bool mainCand = mainInit, pageCand = pageInit;
     int mainStabMs = 0, pageStabMs = 0;
     const int DEBOUNCE_MS = 60;
     const int BOTH_PROMOTE_MS = 400;
@@ -237,6 +244,17 @@ static void button_task(void *arg)
                 ESP_LOGI(TAG, "sample MAIN=%d PAGE=%d (t=%ds)",
                          main ? 1 : 0, page ? 1 : 0, sampleMs / 1000);
             }
+        }
+
+        if (s_waitAllRelease) {
+            prevMain = main;
+            prevPage = page;
+            if (!main && !page) {
+                s_waitAllRelease = false;
+                ESP_LOGI(TAG, "boot wake hold released — gestures armed");
+            }
+            vTaskDelay(pdMS_TO_TICKS(POLL_MS));
+            continue;
         }
 
         if (main != prevMain || page != prevPage) {

@@ -1967,7 +1967,7 @@ void mqtt_status_detail(char *buf, size_t len)
         return;
     }
     buf[0] = '\0';
-    if (wifi_ble_prov_is_up()) {
+    if (wifi_ble_prov_busy()) {
         snprintf(buf, len, "ble_paused");
         return;
     }

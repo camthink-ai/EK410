@@ -10,6 +10,8 @@ extern "C" {
 #endif
 
 void button_open(void);
+/** Ignore already-held wake key(s) until both MAIN and PAGE are released. */
+void button_ignore_until_release(void);
 
 #ifdef __cplusplus
 }

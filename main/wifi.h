@@ -32,6 +32,7 @@ typedef enum {
 } wifi_sta_state_t;
 
 void wifi_open(void);
+bool wifi_driver_is_up(void);
 bool wifi_sta_start(void);
 
 /**

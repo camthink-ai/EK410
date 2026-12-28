@@ -14,6 +14,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "nvs_flash.h"
 
 #include "nimble/nimble_port.h"
@@ -44,6 +45,10 @@ static const ble_uuid128_t UUID_META =
                      0x5B, 0x4B, 0x5B, 0x9D, 0x04, 0x00, 0x1E, 0x7B);
 
 #define CT_BLE_RX_MAX     (CT_FRAG_MAX_LOGICAL + 8)
+#define BLE_POST_CLOSE_SESSION_MS       200
+#define BLE_POST_CLOSE_COMPLETE_MS      5000
+#define BLE_POST_CLOSE_DISCONNECTED_MS  1000
+#define BLE_POST_CLOSE_WIFI_DISC_MS     15000
 
 typedef struct {
     uint16_t conn;
@@ -80,6 +85,41 @@ static SemaphoreHandle_t s_ind_done;
 static volatile TaskHandle_t s_worker;   /* NULLed by the worker as it ends */
 static bool s_worker_starting;
 static portMUX_TYPE s_workerMux = portMUX_INITIALIZER_UNLOCKED;
+static portMUX_TYPE s_linkMux = portMUX_INITIALIZER_UNLOCKED;
+static esp_timer_handle_t s_postCloseTimer;
+static bool s_wifiSavedInSession;
+static bool s_mqttSavedInSession;
+
+static void ble_post_close_cb(void *arg)
+{
+    (void)arg;
+    if (s_want_up) {
+        ESP_LOGI(TAG, "BLE post-response close timer fired");
+        wifi_ble_prov_close_bg();
+    }
+}
+
+static void ble_cancel_post_close(void)
+{
+    if (s_postCloseTimer) {
+        (void)esp_timer_stop(s_postCloseTimer);
+    }
+}
+
+static void ble_arm_post_close(uint32_t delay_ms)
+{
+    if (!s_want_up) {
+        return;
+    }
+    if (!s_postCloseTimer) {
+        wifi_ble_prov_close_bg();
+        return;
+    }
+    (void)esp_timer_stop(s_postCloseTimer);
+    if (esp_timer_start_once(s_postCloseTimer, (uint64_t)delay_ms * 1000ULL) != ESP_OK) {
+        wifi_ble_prov_close_bg();
+    }
+}
 
 void ble_store_config_init(void);
 
@@ -108,7 +148,10 @@ static void advertise(void)
     if (!s_want_up || !s_synced) {
         return;
     }
-    if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
+    portENTER_CRITICAL(&s_linkMux);
+    uint16_t conn = s_conn;
+    portEXIT_CRITICAL(&s_linkMux);
+    if (conn != BLE_HS_CONN_HANDLE_NONE) {
         return;
     }
 
@@ -164,7 +207,11 @@ static void advertise(void)
 
 static int send_indicate(uint16_t conn, const uint8_t *data, size_t len)
 {
-    if (!s_d2c_indicate || !s_enc_ok || conn == BLE_HS_CONN_HANDLE_NONE) {
+    portENTER_CRITICAL(&s_linkMux);
+    bool ready = s_want_up && s_started && s_d2c_indicate && s_enc_ok &&
+                 conn != BLE_HS_CONN_HANDLE_NONE && s_conn == conn;
+    portEXIT_CRITICAL(&s_linkMux);
+    if (!ready) {
         return BLE_HS_ENOTCONN;
     }
     struct os_mbuf *om = ble_hs_mbuf_from_flat(data, len);
@@ -174,7 +221,9 @@ static int send_indicate(uint16_t conn, const uint8_t *data, size_t len)
     if (s_ind_done) {
         xSemaphoreTake(s_ind_done, 0); /* clear stale */
     }
+    portENTER_CRITICAL(&s_linkMux);
     s_ind_status = 0;
+    portEXIT_CRITICAL(&s_linkMux);
     int rc = ble_gatts_indicate_custom(conn, s_d2c_handle, om);
     if (rc != 0) {
         /* Indicate never started — unblock any waiter that might race. */
@@ -188,8 +237,11 @@ static int send_indicate(uint16_t conn, const uint8_t *data, size_t len)
             ESP_LOGW(TAG, "indicate confirm timeout");
             return BLE_HS_ETIMEOUT;
         }
-        if (s_ind_status != 0) {
-            return s_ind_status;
+        portENTER_CRITICAL(&s_linkMux);
+        int st = s_ind_status;
+        portEXIT_CRITICAL(&s_linkMux);
+        if (st != 0) {
+            return st;
         }
     }
     return 0;
@@ -213,82 +265,165 @@ static void worker_task(void *arg)
             portEXIT_CRITICAL(&s_workerMux);
             continue;
         }
+        if (!s_want_up) {
+            free(job.json);
+            portENTER_CRITICAL(&s_workerMux);
+            if (uxQueueMessagesWaiting(s_job_q) == 0 && !s_worker_starting) {
+                s_worker = NULL;
+                portEXIT_CRITICAL(&s_workerMux);
+                vTaskDelete(NULL);
+                return;
+            }
+            portEXIT_CRITICAL(&s_workerMux);
+            continue;
+        }
+        ble_cancel_post_close();
         wifi_ble_prov_touch();
 
         char *resp = NULL;
         esp_err_t hr = ESP_OK;
+        ct_prov_post_action_t post_action = CT_PROV_POST_NONE;
         if (job.ready_response) {
             resp = job.json;
             job.json = NULL;
         } else {
-            hr = ct_prov_handle_json(job.json, (int)job.json_len, &resp);
+            hr = ct_prov_handle_json_ex(job.json, (int)job.json_len, &resp, &post_action);
             free(job.json);
             job.json = NULL;
         }
 
         /* Wi-Fi Rescan can drop the phone link; wait briefly for the same peer
          * to reconnect, pair (encrypt), and re-subscribe D2C indications. */
-        for (int i = 0;
-             i < 50 && s_want_up &&
-             (s_conn == BLE_HS_CONN_HANDLE_NONE || !s_d2c_indicate || !s_enc_ok);
-             i++) {
+        uint16_t conn = BLE_HS_CONN_HANDLE_NONE;
+        bool d2c_ind = false;
+        bool enc_ok = false;
+        bool have_peer = false;
+        ble_addr_t peer_addr = {0};
+        uint16_t cur_mtu = 23;
+        for (int i = 0; i < 50 && s_want_up; i++) {
+            portENTER_CRITICAL(&s_linkMux);
+            conn = s_conn;
+            d2c_ind = s_d2c_indicate;
+            enc_ok = s_enc_ok;
+            have_peer = s_have_peer;
+            peer_addr = s_peer_addr;
+            cur_mtu = s_mtu;
+            portEXIT_CRITICAL(&s_linkMux);
+            if (conn != BLE_HS_CONN_HANDLE_NONE && d2c_ind && enc_ok) {
+                break;
+            }
             vTaskDelay(pdMS_TO_TICKS(40));
         }
-        uint16_t conn = s_conn;
+        portENTER_CRITICAL(&s_linkMux);
+        conn = s_conn;
+        d2c_ind = s_d2c_indicate;
+        enc_ok = s_enc_ok;
+        have_peer = s_have_peer;
+        peer_addr = s_peer_addr;
+        cur_mtu = s_mtu;
+        portEXIT_CRITICAL(&s_linkMux);
+
         bool same_peer = !job.has_peer ||
-                         (s_have_peer && memcmp(&s_peer_addr, &job.peer_addr, sizeof(ble_addr_t)) == 0);
-        if (!s_want_up || conn == BLE_HS_CONN_HANDLE_NONE || !s_d2c_indicate ||
-            !s_enc_ok || !same_peer) {
+                         (have_peer && memcmp(&peer_addr, &job.peer_addr, sizeof(ble_addr_t)) == 0);
+        bool peer_ready = s_want_up && conn != BLE_HS_CONN_HANDLE_NONE &&
+                          d2c_ind && enc_ok && same_peer;
+        if (!peer_ready) {
             ESP_LOGW(TAG, "drop response — peer unavailable/unencrypted/changed");
-            free(resp);
-            continue;
-        }
+        } else {
+            const char *out = resp;
+            size_t out_len = resp ? strlen(resp) : 0;
+            char errbuf[160];
+            if (!job.ready_response && (hr == ESP_ERR_INVALID_ARG || !resp)) {
+                snprintf(errbuf, sizeof(errbuf),
+                         "{\"id\":0,\"op\":\"protocol.error.result\",\"ok\":false,"
+                         "\"error\":{\"code\":\"INVALID_MESSAGE\",\"message\":\"malformed\"}}");
+                out = errbuf;
+                out_len = strlen(errbuf);
+            }
 
-        const char *out = resp;
-        size_t out_len = resp ? strlen(resp) : 0;
-        char errbuf[160];
-        if (!job.ready_response && (hr == ESP_ERR_INVALID_ARG || !resp)) {
-            snprintf(errbuf, sizeof(errbuf),
-                     "{\"id\":0,\"op\":\"protocol.error.result\",\"ok\":false,"
-                     "\"error\":{\"code\":\"INVALID_MESSAGE\",\"message\":\"malformed\"}}");
-            out = errbuf;
-            out_len = strlen(errbuf);
-        }
-
-        uint8_t kind = job.ready_response ? CT_FRAG_KIND_PROTO_ERR : CT_FRAG_KIND_RESPONSE;
-        int mtu = (int)s_mtu;
-        int n = ct_frag_frame_count(mtu, out_len);
-        if (n < 1) {
-            ESP_LOGE(TAG, "frame count failed mtu=%d len=%u", mtu, (unsigned)out_len);
-            free(resp);
-            continue;
-        }
-        int att_mtu = mtu > 23 ? mtu : 23;
-        size_t fcap = CT_FRAG_HDR_SIZE + (size_t)(att_mtu - 3 - CT_FRAG_HDR_SIZE);
-        uint8_t *fbuf = malloc(fcap);
-        if (!fbuf) {
-            ESP_LOGE(TAG, "frame buf OOM (%u)", (unsigned)fcap);
-            free(resp);
-            continue;
-        }
-        for (int i = 0; i < n; i++) {
-            if (!s_want_up || s_conn != conn) {
-                break;
-            }
-            int flen = ct_frag_build_frame(mtu, kind, job.message_id, out, out_len,
-                                           i, n, fbuf, fcap);
-            if (flen < 0) {
-                ESP_LOGE(TAG, "build frame[%d/%d] fail", i, n);
-                break;
-            }
-            int rc = send_indicate(conn, fbuf, (size_t)flen);
-            if (rc != 0) {
-                ESP_LOGW(TAG, "indicate[%d/%d] rc=%d", i, n, rc);
-                break;
+            uint8_t kind = job.ready_response ? CT_FRAG_KIND_PROTO_ERR : CT_FRAG_KIND_RESPONSE;
+            int mtu = (int)cur_mtu;
+            int n = ct_frag_frame_count(mtu, out_len);
+            if (n < 1) {
+                ESP_LOGE(TAG, "frame count failed mtu=%d len=%u", mtu, (unsigned)out_len);
+            } else {
+                int att_mtu = mtu > 23 ? mtu : 23;
+                size_t fcap = CT_FRAG_HDR_SIZE + (size_t)(att_mtu - 3 - CT_FRAG_HDR_SIZE);
+                uint8_t *fbuf = malloc(fcap);
+                if (!fbuf) {
+                    ESP_LOGE(TAG, "frame buf OOM (%u)", (unsigned)fcap);
+                } else {
+                    for (int i = 0; i < n; i++) {
+                        portENTER_CRITICAL(&s_linkMux);
+                        uint16_t live_conn = s_conn;
+                        portEXIT_CRITICAL(&s_linkMux);
+                        if (!s_want_up || live_conn != conn) {
+                            break;
+                        }
+                        int flen = ct_frag_build_frame(mtu, kind, job.message_id, out, out_len,
+                                                       i, n, fbuf, fcap);
+                        if (flen < 0) {
+                            ESP_LOGE(TAG, "build frame[%d/%d] fail", i, n);
+                            break;
+                        }
+                        int rc = send_indicate(conn, fbuf, (size_t)flen);
+                        if (rc != 0) {
+                            ESP_LOGW(TAG, "indicate[%d/%d] rc=%d", i, n, rc);
+                            break;
+                        }
+                    }
+                    free(fbuf);
+                }
             }
         }
-        free(fbuf);
         free(resp);
+
+        if (s_want_up && post_action != CT_PROV_POST_NONE) {
+            const bool queue_empty = !s_job_q || (uxQueueMessagesWaiting(s_job_q) == 0);
+            portENTER_CRITICAL(&s_linkMux);
+            bool linked = (s_conn != BLE_HS_CONN_HANDLE_NONE);
+            bool arm = false;
+            uint32_t delay_ms = 0;
+            switch (post_action) {
+            case CT_PROV_POST_CLOSE_SESSION:
+                arm = true;
+                delay_ms = linked ? BLE_POST_CLOSE_SESSION_MS : 50;
+                break;
+            case CT_PROV_POST_PROVISION_COMPLETE:
+                s_wifiSavedInSession = true;
+                s_mqttSavedInSession = true;
+                if (queue_empty) {
+                    arm = true;
+                    delay_ms = linked ? BLE_POST_CLOSE_COMPLETE_MS : BLE_POST_CLOSE_DISCONNECTED_MS;
+                }
+                break;
+            case CT_PROV_POST_MQTT_SAVED:
+                s_mqttSavedInSession = true;
+                if (queue_empty) {
+                    arm = true;
+                    delay_ms = linked ? BLE_POST_CLOSE_COMPLETE_MS : BLE_POST_CLOSE_DISCONNECTED_MS;
+                }
+                break;
+            case CT_PROV_POST_WIFI_SAVED:
+                s_wifiSavedInSession = true;
+                if (queue_empty) {
+                    if (s_mqttSavedInSession) {
+                        arm = true;
+                        delay_ms = linked ? BLE_POST_CLOSE_COMPLETE_MS : BLE_POST_CLOSE_DISCONNECTED_MS;
+                    } else if (!linked) {
+                        arm = true;
+                        delay_ms = BLE_POST_CLOSE_WIFI_DISC_MS;
+                    }
+                }
+                break;
+            default:
+                break;
+            }
+            portEXIT_CRITICAL(&s_linkMux);
+            if (arm) {
+                ble_arm_post_close(delay_ms);
+            }
+        }
 
         portENTER_CRITICAL(&s_workerMux);
         if (!s_want_up && uxQueueMessagesWaiting(s_job_q) == 0 && !s_worker_starting) {
@@ -310,6 +445,9 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
             int rc = os_mbuf_append(ctxt->om, s_meta, s_meta_len);
             return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
         }
+        if (attr_handle == s_d2c_handle) {
+            return 0; /* empty encrypted read per GATT contract */
+        }
         return BLE_ATT_ERR_UNLIKELY;
     }
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
@@ -325,6 +463,7 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
         if (rc != 0) {
             return BLE_ATT_ERR_UNLIKELY;
         }
+        ble_cancel_post_close();
         wifi_ble_prov_touch();
         ct_frag_feed_t st = ct_frag_feed(&s_rx, tmp, om_len);
         if (st == CT_FRAG_ASSEMBLING) {
@@ -335,7 +474,12 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
             /* Queue a PROTO_ERR indication so the peer is not left hanging.
              * message_id from the rejected frame (assembler was reset). */
             uint8_t mid = (om_len >= 3) ? tmp[2] : 0;
-            if (s_job_q && s_d2c_indicate) {
+            portENTER_CRITICAL(&s_linkMux);
+            bool d2c_ind = s_d2c_indicate;
+            ble_addr_t peer_addr = s_peer_addr;
+            bool have_peer = s_have_peer;
+            portEXIT_CRITICAL(&s_linkMux);
+            if (s_job_q && d2c_ind) {
                 char *ej = malloc(192);
                 if (ej) {
                     snprintf(ej, 192,
@@ -347,8 +491,8 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
                     }
                     ct_ble_job_t job = {
                         .conn = conn_handle,
-                        .peer_addr = s_peer_addr,
-                        .has_peer = s_have_peer,
+                        .peer_addr = peer_addr,
+                        .has_peer = have_peer,
                         .message_id = mid,
                         .json = ej,
                         .json_len = strlen(ej),
@@ -379,10 +523,14 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
             s_rx.packet.bytes = NULL;
             return BLE_ATT_ERR_INSUFFICIENT_RES;
         }
+        portENTER_CRITICAL(&s_linkMux);
+        ble_addr_t peer_addr = s_peer_addr;
+        bool have_peer = s_have_peer;
+        portEXIT_CRITICAL(&s_linkMux);
         ct_ble_job_t job = {
             .conn = conn_handle,
-            .peer_addr = s_peer_addr,
-            .has_peer = s_have_peer,
+            .peer_addr = peer_addr,
+            .has_peer = have_peer,
             .message_id = s_rx.packet.message_id,
             .json = (char *)s_rx.packet.bytes,
             .json_len = s_rx.packet.len,
@@ -436,23 +584,28 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
-            s_conn = event->connect.conn_handle;
-            s_mtu = 23;
+            uint16_t conn = event->connect.conn_handle;
+            ble_cancel_post_close();
             ct_frag_assembler_reset(&s_rx);
             ct_frag_assembler_set_mtu(&s_rx, 23);
-            s_d2c_indicate = false;
-            s_enc_ok = false;
             struct ble_gap_conn_desc desc;
-            if (ble_gap_conn_find(s_conn, &desc) == 0) {
+            bool found = (ble_gap_conn_find(conn, &desc) == 0);
+            portENTER_CRITICAL(&s_linkMux);
+            s_conn = conn;
+            s_mtu = 23;
+            s_d2c_indicate = false;
+            if (found) {
                 s_peer_addr = desc.peer_id_addr;
                 s_have_peer = true;
                 s_enc_ok = (desc.sec_state.encrypted != 0);
             } else {
                 s_have_peer = false;
+                s_enc_ok = false;
             }
+            portEXIT_CRITICAL(&s_linkMux);
             wifi_ble_prov_touch();
-            ESP_LOGI(TAG, "connected handle=%u", s_conn);
-            ble_gap_security_initiate(s_conn);
+            ESP_LOGI(TAG, "connected handle=%u", conn);
+            ble_gap_security_initiate(conn);
         } else {
             ESP_LOGW(TAG, "connect fail status=%d", event->connect.status);
             advertise();
@@ -461,40 +614,60 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "disconnect reason=%d", event->disconnect.reason);
+        portENTER_CRITICAL(&s_linkMux);
         s_conn = BLE_HS_CONN_HANDLE_NONE;
         s_d2c_indicate = false;
         s_enc_ok = false;
         s_have_peer = false;
         s_mtu = 23;
+        s_ind_status = BLE_HS_ENOTCONN;
+        bool saved_any = s_wifiSavedInSession || s_mqttSavedInSession;
+        portEXIT_CRITICAL(&s_linkMux);
+        if (s_ind_done) {
+            xSemaphoreGive(s_ind_done);
+        }
         ct_frag_assembler_reset(&s_rx);
         if (s_want_up) {
             advertise();
+            if (saved_any && (!s_job_q || uxQueueMessagesWaiting(s_job_q) == 0)) {
+                ble_arm_post_close(BLE_POST_CLOSE_WIFI_DISC_MS);
+            }
         }
         return 0;
 
     case BLE_GAP_EVENT_SUBSCRIBE:
         if (event->subscribe.attr_handle == s_d2c_handle) {
+            portENTER_CRITICAL(&s_linkMux);
             s_d2c_indicate = event->subscribe.cur_indicate;
-            ESP_LOGI(TAG, "D2C indicate=%d", (int)s_d2c_indicate);
+            bool cur_ind = s_d2c_indicate;
+            portEXIT_CRITICAL(&s_linkMux);
+            ESP_LOGI(TAG, "D2C indicate=%d", (int)cur_ind);
         }
         return 0;
 
     case BLE_GAP_EVENT_MTU:
+        portENTER_CRITICAL(&s_linkMux);
         s_mtu = event->mtu.value;
-        ct_frag_assembler_set_mtu(&s_rx, (int)s_mtu);
-        ESP_LOGI(TAG, "mtu=%u", s_mtu);
+        uint16_t mtu = s_mtu;
+        portEXIT_CRITICAL(&s_linkMux);
+        ct_frag_assembler_set_mtu(&s_rx, (int)mtu);
+        ESP_LOGI(TAG, "mtu=%u", mtu);
         return 0;
 
     case BLE_GAP_EVENT_NOTIFY_TX:
         if (event->notify_tx.indication && s_ind_done) {
             if (event->notify_tx.status == BLE_HS_EDONE) {
+                portENTER_CRITICAL(&s_linkMux);
                 s_ind_status = 0;
+                portEXIT_CRITICAL(&s_linkMux);
                 xSemaphoreGive(s_ind_done);
             } else if (event->notify_tx.status != 0) {
                 /* Send failure — unblock the indicate waiter. */
                 ESP_LOGW(TAG, "indicate tx fail status=%d",
                          event->notify_tx.status);
+                portENTER_CRITICAL(&s_linkMux);
                 s_ind_status = event->notify_tx.status;
+                portEXIT_CRITICAL(&s_linkMux);
                 xSemaphoreGive(s_ind_done);
             }
             /* status == 0: still in flight; wait for EDONE or error */
@@ -503,15 +676,26 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 
     case BLE_GAP_EVENT_ENC_CHANGE: {
         struct ble_gap_conn_desc desc;
+        bool enc_ok = false;
         if (event->enc_change.status == 0 &&
             ble_gap_conn_find(event->enc_change.conn_handle, &desc) == 0) {
+            portENTER_CRITICAL(&s_linkMux);
             s_peer_addr = desc.peer_id_addr;
             s_have_peer = true;
             s_enc_ok = (desc.sec_state.encrypted != 0);
+            enc_ok = s_enc_ok;
+            portEXIT_CRITICAL(&s_linkMux);
         } else {
+            portENTER_CRITICAL(&s_linkMux);
             s_enc_ok = false;
+            portEXIT_CRITICAL(&s_linkMux);
         }
-        ESP_LOGI(TAG, "enc_change status=%d enc=%d", event->enc_change.status, (int)s_enc_ok);
+        ESP_LOGI(TAG, "enc_change status=%d enc=%d", event->enc_change.status, (int)enc_ok);
+        if (event->enc_change.status != 0) {
+            ESP_LOGW(TAG, "enc failed — terminating handle=%u",
+                     event->enc_change.conn_handle);
+            (void)ble_gap_terminate(event->enc_change.conn_handle, BLE_ERR_AUTH_FAIL);
+        }
         return 0;
     }
 
@@ -524,8 +708,13 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     }
 
     case BLE_GAP_EVENT_ADV_COMPLETE:
-        if (s_want_up && s_conn == BLE_HS_CONN_HANDLE_NONE) {
-            advertise();
+        if (s_want_up) {
+            portENTER_CRITICAL(&s_linkMux);
+            uint16_t conn = s_conn;
+            portEXIT_CRITICAL(&s_linkMux);
+            if (conn == BLE_HS_CONN_HANDLE_NONE) {
+                advertise();
+            }
         }
         return 0;
 
@@ -585,14 +774,27 @@ esp_err_t ct_prov_ble_start(void)
         return ESP_ERR_NO_MEM;
     }
 
+    if (!s_postCloseTimer) {
+        const esp_timer_create_args_t args = {
+            .callback = ble_post_close_cb,
+            .name = "ble_close",
+        };
+        (void)esp_timer_create(&args, &s_postCloseTimer);
+    }
+
     ESP_LOGI(TAG, "nimble init — free %u int %u largest_int %u",
              (unsigned)esp_get_free_heap_size(),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 
+    portENTER_CRITICAL(&s_linkMux);
+    s_wifiSavedInSession = false;
+    s_mqttSavedInSession = false;
+    portEXIT_CRITICAL(&s_linkMux);
     s_want_up = true;
     esp_err_t err = nimble_port_init();
     if (err != ESP_OK) {
+        s_want_up = false;
         ESP_LOGE(TAG, "nimble_port_init: %s", esp_err_to_name(err));
         return err;
     }
@@ -611,12 +813,14 @@ esp_err_t ct_prov_ble_start(void)
     ble_svc_gatt_init();
     int rc = ble_gatts_count_cfg(s_gatt_svcs);
     if (rc != 0) {
+        s_want_up = false;
         ESP_LOGE(TAG, "gatts count rc=%d", rc);
         nimble_port_deinit();
         return ESP_FAIL;
     }
     rc = ble_gatts_add_svcs(s_gatt_svcs);
     if (rc != 0) {
+        s_want_up = false;
         ESP_LOGE(TAG, "gatts add rc=%d", rc);
         nimble_port_deinit();
         return ESP_FAIL;
@@ -678,17 +882,37 @@ esp_err_t ct_prov_ble_start_worker(void)
 void ct_prov_ble_stop(void)
 {
     s_want_up = false;
-    /* Interrupt any in-flight Wi-Fi STA association wait so s_worker exits promptly. */
+    portENTER_CRITICAL(&s_linkMux);
+    s_wifiSavedInSession = false;
+    s_mqttSavedInSession = false;
+    portEXIT_CRITICAL(&s_linkMux);
+    ble_cancel_post_close();
+    /* Drop pending jobs before waiting so s_worker never starts another op. */
+    if (s_job_q) {
+        ct_ble_job_t stale;
+        while (xQueueReceive(s_job_q, &stale, 0) == pdTRUE) {
+            free(stale.json);
+        }
+    }
+    /* Interrupt any in-flight Wi-Fi STA association or scan wait promptly. */
     wifi_sta_abort_wait();
     if (!s_started) {
         return;
     }
-    if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
-        ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
-        s_conn = BLE_HS_CONN_HANDLE_NONE;
-        s_d2c_indicate = false;
-        s_enc_ok = false;
-        s_have_peer = false;
+    portENTER_CRITICAL(&s_linkMux);
+    uint16_t conn = s_conn;
+    s_conn = BLE_HS_CONN_HANDLE_NONE;
+    s_d2c_indicate = false;
+    s_enc_ok = false;
+    s_have_peer = false;
+    s_mtu = 23;
+    s_ind_status = BLE_HS_ENOTCONN;
+    portEXIT_CRITICAL(&s_linkMux);
+    if (s_ind_done) {
+        xSemaphoreGive(s_ind_done);
+    }
+    if (conn != BLE_HS_CONN_HANDLE_NONE) {
+        ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
         vTaskDelay(pdMS_TO_TICKS(80));
     }
     ble_gap_adv_stop();
@@ -730,7 +954,10 @@ bool ct_prov_ble_is_up(void)
 
 bool ct_prov_ble_client_connected(void)
 {
-    return s_conn != BLE_HS_CONN_HANDLE_NONE;
+    portENTER_CRITICAL(&s_linkMux);
+    bool linked = (s_conn != BLE_HS_CONN_HANDLE_NONE);
+    portEXIT_CRITICAL(&s_linkMux);
+    return linked;
 }
 
 void ct_prov_ble_rf_quiet(void)
@@ -747,7 +974,10 @@ void ct_prov_ble_rf_restore(void)
     if (!s_started || !s_want_up) {
         return;
     }
-    if (s_synced && s_conn == BLE_HS_CONN_HANDLE_NONE) {
+    portENTER_CRITICAL(&s_linkMux);
+    uint16_t conn = s_conn;
+    portEXIT_CRITICAL(&s_linkMux);
+    if (s_synced && conn == BLE_HS_CONN_HANDLE_NONE) {
         advertise();
     } else if (s_synced) {
         /* Keep link; advertising optional while connected. */

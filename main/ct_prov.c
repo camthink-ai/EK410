@@ -15,6 +15,7 @@
 #include "esp_mac.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "cJSON.h"
 
 #include "sdkconfig.h"
@@ -28,10 +29,23 @@
 #define TAG "-->CTPROV"
 #define CTPROV_BODY_MAX 4096
 #define SCAN_PAGE_SIZE 8
+#define SCAN_CACHE_TTL_US (30LL * 1000LL * 1000LL)
 
 static SemaphoreHandle_t s_busy;
+static esp_timer_handle_t s_closeTimer;
+static wifi_scan_ap_t *s_scanCache;
+static int s_scanCacheCount;
+static int64_t s_scanCacheUs;
+static volatile uint32_t s_scanCacheGen;
+static uint32_t s_scanCacheStoredGen;
 
-static bool schedule_ble_close(int delay_ms);
+static void scan_cache_clear(void)
+{
+    free(s_scanCache);
+    s_scanCache = NULL;
+    s_scanCacheCount = 0;
+    s_scanCacheUs = 0;
+}
 
 static void softap_touch_safe(void)
 {
@@ -197,33 +211,59 @@ static char *op_scan(int id, cJSON *req_data)
                         "only wifi scan is supported");
     }
 
-    /* Heap — BLE worker stack is only 4KB; stack APs + cJSON overflowed Rescan. */
-    wifi_scan_ap_t *aps = calloc(WIFI_SCAN_MAX, sizeof(*aps));
-    if (!aps) {
-        return make_err(id, "communication.scan.result", "INTERNAL_ERROR", "oom");
-    }
-    char err[64] = "";
-    int n = wifi_scan(aps, WIFI_SCAN_MAX, err, sizeof(err));
-    if (n < 0) {
-        free(aps);
-        return make_err(id, "communication.scan.result", "INTERNAL_ERROR",
-                        err[0] ? err : "scan failed");
+    int offset = 0;
+    bool has_cursor = false;
+    if (cursor[0] == 'o') {
+        char *endp = NULL;
+        long parsed = strtol(cursor + 1, &endp, 10);
+        if (endp != cursor + 1 && *endp == '\0' && parsed >= 0) {
+            offset = (parsed > WIFI_SCAN_MAX) ? WIFI_SCAN_MAX : (int)parsed;
+            has_cursor = true;
+        }
     }
 
-    int offset = 0;
-    if (cursor[0] && strncmp(cursor, "o", 1) == 0) {
-        offset = atoi(cursor + 1);
-        if (offset < 0) {
-            offset = 0;
-        } else if (offset > n) {
-            offset = n;
+    uint32_t gen = s_scanCacheGen;
+    int64_t now_us = esp_timer_get_time();
+    bool cache_fresh = has_cursor && s_scanCache != NULL &&
+                       s_scanCacheStoredGen == gen &&
+                       (now_us - s_scanCacheUs) < SCAN_CACHE_TTL_US;
+    int n = 0;
+    bool clear_after = false;
+    if (cache_fresh) {
+        n = s_scanCacheCount;
+    } else {
+        if (!s_scanCache) {
+            s_scanCache = heap_caps_malloc_prefer(
+                WIFI_SCAN_MAX * sizeof(*s_scanCache), 2,
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
+            if (!s_scanCache) {
+                return make_err(id, "communication.scan.result", "INTERNAL_ERROR", "oom");
+            }
         }
+        memset(s_scanCache, 0, WIFI_SCAN_MAX * sizeof(*s_scanCache));
+        char err[64] = "";
+        n = wifi_scan(s_scanCache, WIFI_SCAN_MAX, err, sizeof(err));
+        if (n < 0) {
+            scan_cache_clear();
+            return make_err(id, "communication.scan.result", "INTERNAL_ERROR",
+                            err[0] ? err : "scan failed");
+        }
+        s_scanCacheCount = n;
+        s_scanCacheUs = esp_timer_get_time();
+        s_scanCacheStoredGen = gen;
+        if (s_scanCacheGen != gen) {
+            clear_after = true;
+        }
+    }
+
+    if (offset > n) {
+        offset = n;
     }
     int end = offset + SCAN_PAGE_SIZE;
     if (end > n) {
         end = n;
     }
-    bool more = end < n;
+    bool more = !clear_after && (end < n);
     char next_cursor[16] = "";
     if (more) {
         snprintf(next_cursor, sizeof(next_cursor), "o%d", end);
@@ -233,12 +273,14 @@ static char *op_scan(int id, cJSON *req_data)
     cJSON *items = cJSON_CreateArray();
     for (int i = offset; i < end; i++) {
         cJSON *it = cJSON_CreateObject();
-        cJSON_AddStringToObject(it, "network_id", aps[i].ssid);
-        cJSON_AddStringToObject(it, "display_name", aps[i].ssid);
-        cJSON_AddNumberToObject(it, "signal", aps[i].rssi);
+        cJSON_AddStringToObject(it, "network_id", s_scanCache[i].ssid);
+        cJSON_AddStringToObject(it, "display_name", s_scanCache[i].ssid);
+        cJSON_AddNumberToObject(it, "signal", s_scanCache[i].rssi);
         cJSON_AddItemToArray(items, it);
     }
-    free(aps);
+    if (clear_after) {
+        scan_cache_clear();
+    }
     cJSON_AddStringToObject(data, "section", "wifi");
     cJSON_AddItemToObject(data, "items", items);
     cJSON_AddBoolToObject(data, "more", more);
@@ -246,7 +288,7 @@ static char *op_scan(int id, cJSON *req_data)
     return make_ok(id, "communication.scan.result", data);
 }
 
-static int apply_wifi_section(cJSON *wifi, char *err, size_t errlen)
+static int validate_wifi_section(cJSON *wifi, wifiAttr_t *out, char *err, size_t errlen)
 {
     if (!cJSON_IsObject(wifi)) {
         snprintf(err, errlen, "wifi must be object");
@@ -274,40 +316,89 @@ static int apply_wifi_section(cJSON *wifi, char *err, size_t errlen)
             return -1;
         }
     }
+    if (out) {
+        memset(out, 0, sizeof(*out));
+        strlcpy(out->ssid, ssid->valuestring, sizeof(out->ssid));
+        strlcpy(out->password, password, sizeof(out->password));
+    }
+    return 0;
+}
 
-    wifiAttr_t w = {0};
-    strlcpy(w.ssid, ssid->valuestring, sizeof(w.ssid));
-    strlcpy(w.password, password, sizeof(w.password));
+static int validate_mqtt_section(cJSON *mqtt, bool *out_disable, char *err, size_t errlen)
+{
+    if (!cJSON_IsObject(mqtt)) {
+        snprintf(err, errlen, "mqtt must be object");
+        return -1;
+    }
+    cJSON *enable = cJSON_GetObjectItem(mqtt, "enable");
+    if (cJSON_IsBool(enable) && !cJSON_IsTrue(enable)) {
+        if (out_disable) {
+            *out_disable = true;
+        }
+        return 0;
+    }
+    if (out_disable) {
+        *out_disable = false;
+    }
+    cJSON *host = cJSON_GetObjectItem(mqtt, "host");
+    cJSON *port = cJSON_GetObjectItem(mqtt, "port");
+    cJSON *user = cJSON_GetObjectItem(mqtt, "username");
+    cJSON *pass = cJSON_GetObjectItem(mqtt, "password");
+    if (!cJSON_IsString(host) || host->valuestring[0] == '\0' ||
+        strlen(host->valuestring) >= 64) {
+        snprintf(err, errlen, "invalid host");
+        return -1;
+    }
+    if (port && !cJSON_IsNull(port)) {
+        if (!cJSON_IsNumber(port) || port->valueint <= 0 || port->valueint >= 65536) {
+            snprintf(err, errlen, "invalid port");
+            return -1;
+        }
+    }
+    if (cJSON_IsString(user) && strlen(user->valuestring) >= 65) {
+        snprintf(err, errlen, "username too long");
+        return -1;
+    }
+    if (cJSON_IsString(pass) && strlen(pass->valuestring) >= 65) {
+        snprintf(err, errlen, "password too long");
+        return -1;
+    }
+    return 0;
+}
 
+static int apply_wifi_section(const wifiAttr_t *w, char *err, size_t errlen)
+{
 #if CONFIG_BT_NIMBLE_ENABLED
     /*
      * During BLE window, WPA associate is best-effort (C61 coex with NimBLE).
      * Always persist credentials; STA reconnects after BLE exit if needed.
-     * Return 1 → caller schedules BLE teardown (NeoLink often skips session.close).
      */
     if (wifi_ble_prov_is_up() || ct_prov_ble_is_up()) {
-        if (cfg_set_wifi_attr(&w) != ESP_OK) {
+        if (cfg_set_wifi_attr(w) != ESP_OK) {
             snprintf(err, errlen, "wifi save failed");
             return -1;
         }
-        ESP_LOGI(TAG, "BLE window: saved wifi ssid=%s", w.ssid);
-        if (wifi_sta_try_connect(w.ssid, w.password, 6000)) {
+        ESP_LOGI(TAG, "BLE window: saved wifi ssid=%s", w->ssid);
+        if (!wifi_driver_is_up()) {
+            ESP_LOGW(TAG, "BLE window: Wi-Fi driver not warmed — defer associate until BLE exit");
+            evtlog_event("CTPROV", "wifi saved ssid=%s early_ok=0", w->ssid);
+        } else if (wifi_sta_try_connect(w->ssid, w->password, 6000)) {
             ESP_LOGI(TAG, "BLE window: early associate ok");
-            evtlog_event("CTPROV", "wifi saved ssid=%s early_ok=1", w.ssid);
+            evtlog_event("CTPROV", "wifi saved ssid=%s early_ok=1", w->ssid);
         } else {
             ESP_LOGW(TAG, "BLE window: associate deferred until BLE exit");
-            evtlog_event("CTPROV", "wifi saved ssid=%s early_ok=0", w.ssid);
+            evtlog_event("CTPROV", "wifi saved ssid=%s early_ok=0", w->ssid);
         }
         return 1;
     }
 #endif
 
-    bool ok = wifi_sta_try_connect(ssid->valuestring, password, 20000);
+    bool ok = wifi_sta_try_connect(w->ssid, w->password, 20000);
     if (!ok) {
         snprintf(err, errlen, "wifi associate failed");
         return -3;
     }
-    if (cfg_set_wifi_attr(&w) != ESP_OK) {
+    if (cfg_set_wifi_attr(w) != ESP_OK) {
         snprintf(err, errlen, "wifi save failed");
         return -1;
     }
@@ -422,13 +513,12 @@ static int apply_mqtt_section(cJSON *mqtt, char *err, size_t errlen)
     return 0;
 }
 
-static char *op_config_set(int id, cJSON *req_data)
+static char *op_config_set(int id, cJSON *req_data, ct_prov_post_action_t *out_action)
 {
     if (!cJSON_IsObject(req_data)) {
         return make_err(id, "config.set.result", "INVALID_ARGUMENT", "data must be object");
     }
 
-    cJSON *stored = cJSON_CreateArray();
     char err[64] = "";
     const char *apply = "immediate";
 
@@ -436,14 +526,37 @@ static char *op_config_set(int id, cJSON *req_data)
      * that fails must not leave half of it persisted. */
     for (cJSON *child = req_data->child; child; child = child->next) {
         if (strcmp(child->string, "wifi") != 0 && strcmp(child->string, "mqtt") != 0) {
-            cJSON_Delete(stored);
             return make_err(id, "config.set.result", "SECTION_NOT_SUPPORTED", child->string);
         }
     }
 
     cJSON *wifi = cJSON_GetObjectItem(req_data, "wifi");
     cJSON *mqtt = cJSON_GetObjectItem(req_data, "mqtt");
-    /* wifi+mqtt in one request: snapshot Wi-Fi so a later mqtt failure can
+    if (!wifi && !mqtt) {
+        return make_err(id, "config.set.result", "INVALID_ARGUMENT", "no sections");
+    }
+
+    /* Validate ALL sections before mutating Wi-Fi or NVS so invalid mqtt
+     * parameters never leave a half-applied request or trigger rollback. */
+    wifiAttr_t wifi_cand = {0};
+    if (wifi) {
+        int rc = validate_wifi_section(wifi, &wifi_cand, err, sizeof(err));
+        if (rc == -2) {
+            return make_err(id, "config.set.result", "FIELD_NOT_SUPPORTED", err);
+        }
+        if (rc < 0) {
+            return make_err(id, "config.set.result", "INVALID_ARGUMENT", err);
+        }
+    }
+    bool mqtt_disable = false;
+    if (mqtt) {
+        if (validate_mqtt_section(mqtt, &mqtt_disable, err, sizeof(err)) != 0) {
+            return make_err(id, "config.set.result", "INVALID_ARGUMENT", err);
+        }
+    }
+
+    cJSON *stored = cJSON_CreateArray();
+    /* wifi+mqtt in one request: snapshot Wi-Fi so a runtime mqtt failure can
      * roll NVS back — otherwise ok:false still left the new SSID persisted. */
     wifiAttr_t wifi_prev = {0};
     const bool both = (wifi != NULL && mqtt != NULL);
@@ -453,7 +566,7 @@ static char *op_config_set(int id, cJSON *req_data)
     }
 
     if (wifi) {
-        int rc = apply_wifi_section(wifi, err, sizeof(err));
+        int rc = apply_wifi_section(&wifi_cand, err, sizeof(err));
         if (rc == -2) {
             cJSON_Delete(stored);
             return make_err(id, "config.set.result", "FIELD_NOT_SUPPORTED", err);
@@ -475,8 +588,10 @@ static char *op_config_set(int id, cJSON *req_data)
             if (both && wifi_applied) {
                 ESP_LOGW(TAG, "mqtt failed after wifi — restoring previous wifi NVS");
                 (void)cfg_set_wifi_attr(&wifi_prev);
-                if (wifi_prev.ssid[0]) {
-                    (void)wifi_sta_try_connect(wifi_prev.ssid, wifi_prev.password, 6000);
+                if (wifi_ble_prov_is_up() || ct_prov_ble_is_up()) {
+                    wifi_sta_disconnect_and_clear();
+                } else if (wifi_prev.ssid[0]) {
+                    (void)wifi_sta_reconnect_saved(0);
                 } else {
                     wifi_sta_disconnect_and_clear();
                 }
@@ -505,13 +620,16 @@ static char *op_config_set(int id, cJSON *req_data)
     cJSON_AddItemToObject(data, "stored", stored);
     cJSON_AddStringToObject(data, "apply", apply);
 
-    /* Do NOT auto-close BLE after wifi-only: apps often do wifi then mqtt in
-     * two steps. Close once mqtt is stored (broker ready) so the LED is not
-     * stuck cyan until idle; wifi-only leaves the window for the next step. */
-    if (mqtt_stored && wifi_ble_prov_is_up()) {
-        ESP_LOGI(TAG, "BLE mqtt saved — schedule CT-Prov exit → STA join");
-        if (!schedule_ble_close(1200)) {
-            ESP_LOGW(TAG, "BLE exit task create failed — idle will close");
+    /* Never close BLE here — report a post-action so ct_prov_ble closes only
+     * AFTER the indication response has been transmitted. */
+    if (out_action && (wifi_ble_prov_is_up() || ct_prov_ble_is_up())) {
+        const bool mqtt_enabled_stored = mqtt_stored && !mqtt_disable;
+        if (wifi_applied && mqtt_enabled_stored) {
+            *out_action = CT_PROV_POST_PROVISION_COMPLETE;
+        } else if (mqtt_enabled_stored) {
+            *out_action = CT_PROV_POST_MQTT_SAVED;
+        } else if (wifi_applied) {
+            *out_action = CT_PROV_POST_WIFI_SAVED;
         }
     }
 
@@ -548,35 +666,28 @@ static char *op_config_get(int id, cJSON *req_data)
     return make_ok(id, "config.get.result", data);
 }
 
-static esp_timer_handle_t s_closeTimer;
-
 static void ct_close_timer_cb(void *arg)
 {
-    bool is_ble = (arg != NULL);
-    if (is_ble) {
-        wifi_ble_prov_close_bg();
-    } else {
-        wifi_softap_close_bg();
-    }
+    (void)arg;
+    wifi_softap_close_bg();
 }
 
-static bool schedule_prov_close(bool is_ble, int delay_ms)
+static bool schedule_prov_close(int delay_ms)
 {
     if (delay_ms < 200) {
         delay_ms = 200;
     }
-    if (s_closeTimer) {
-        esp_timer_stop(s_closeTimer);
-        esp_timer_delete(s_closeTimer);
-        s_closeTimer = NULL;
-    }
-    const esp_timer_create_args_t args = {
-        .callback = ct_close_timer_cb,
-        .arg = is_ble ? (void *)(intptr_t)1 : NULL,
-        .name = "ct_close",
-    };
-    if (esp_timer_create(&args, &s_closeTimer) != ESP_OK) {
-        return false;
+    if (!s_closeTimer) {
+        const esp_timer_create_args_t args = {
+            .callback = ct_close_timer_cb,
+            .arg = NULL,
+            .name = "ct_close",
+        };
+        if (esp_timer_create(&args, &s_closeTimer) != ESP_OK) {
+            return false;
+        }
+    } else {
+        (void)esp_timer_stop(s_closeTimer);
     }
     if (esp_timer_start_once(s_closeTimer, (uint64_t)delay_ms * 1000ULL) != ESP_OK) {
         return false;
@@ -584,31 +695,28 @@ static bool schedule_prov_close(bool is_ble, int delay_ms)
     return true;
 }
 
-static bool schedule_ble_close(int delay_ms)
+void ct_prov_on_prov_closed(void)
 {
-    if (!wifi_ble_prov_is_up()) {
-        return false;
+    s_scanCacheGen++;
+    if (s_closeTimer) {
+        (void)esp_timer_stop(s_closeTimer);
     }
-    return schedule_prov_close(true, delay_ms);
+    if (s_busy && xSemaphoreTake(s_busy, pdMS_TO_TICKS(200)) == pdTRUE) {
+        scan_cache_clear();
+        xSemaphoreGive(s_busy);
+    }
 }
 
-static char *op_session_close(int id)
+static char *op_session_close(int id, ct_prov_post_action_t *out_action)
 {
-    /* Ack first; tear down SoftAP or BLE window via static wifi_bg worker
-     * (no ephemeral task stacks fragmenting internal RAM). */
-    if (wifi_ble_prov_is_up()) {
-        if (!schedule_ble_close(600)) {
-            wifi_ble_prov_close_bg();
-        }
-    } else if (wifi_softap_is_up()) {
-        if (!schedule_prov_close(false, 600)) {
-            wifi_softap_close_bg();
-        }
+    /* Transport closes BLE/SoftAP only AFTER transmitting this response. */
+    if (out_action) {
+        *out_action = CT_PROV_POST_CLOSE_SESSION;
     }
     return make_ok(id, "session.close.result", NULL);
 }
 
-static char *dispatch(int id, const char *op, cJSON *data)
+static char *dispatch(int id, const char *op, cJSON *data, ct_prov_post_action_t *out_action)
 {
     if (strcmp(op, "device.info.get") == 0) {
         return op_device_info(id);
@@ -620,23 +728,27 @@ static char *dispatch(int id, const char *op, cJSON *data)
         return op_scan(id, data);
     }
     if (strcmp(op, "config.set") == 0) {
-        return op_config_set(id, data);
+        return op_config_set(id, data, out_action);
     }
     if (strcmp(op, "config.get") == 0) {
         return op_config_get(id, data);
     }
     if (strcmp(op, "session.close") == 0) {
-        return op_session_close(id);
+        return op_session_close(id, out_action);
     }
     char result_op[96];
     snprintf(result_op, sizeof(result_op), "%s.result", op);
     return make_err(id, result_op, "UNSUPPORTED_OPERATION", op);
 }
 
-esp_err_t ct_prov_handle_json(const char *body, int len, char **out_json)
+esp_err_t ct_prov_handle_json_ex(const char *body, int len, char **out_json,
+                                 ct_prov_post_action_t *out_action)
 {
     if (out_json) {
         *out_json = NULL;
+    }
+    if (out_action) {
+        *out_action = CT_PROV_POST_NONE;
     }
     if (!body || len <= 0 || len > CTPROV_BODY_MAX || !out_json) {
         return ESP_ERR_INVALID_ARG;
@@ -681,7 +793,8 @@ esp_err_t ct_prov_handle_json(const char *body, int len, char **out_json)
 
     int id = jid->valueint;
     const char *op = jop->valuestring;
-    char *resp = dispatch(id, op, jdata);
+    ct_prov_post_action_t action = CT_PROV_POST_NONE;
+    char *resp = dispatch(id, op, jdata, &action);
     cJSON_Delete(root);
     xSemaphoreGive(s_busy);
 
@@ -689,7 +802,15 @@ esp_err_t ct_prov_handle_json(const char *body, int len, char **out_json)
         return ESP_ERR_NO_MEM;
     }
     *out_json = resp;
+    if (out_action) {
+        *out_action = action;
+    }
     return ESP_OK;
+}
+
+esp_err_t ct_prov_handle_json(const char *body, int len, char **out_json)
+{
+    return ct_prov_handle_json_ex(body, len, out_json, NULL);
 }
 
 esp_err_t ct_prov_http_handle(httpd_req_t *req)
@@ -718,7 +839,8 @@ esp_err_t ct_prov_http_handle(httpd_req_t *req)
     body[total] = '\0';
 
     char *resp = NULL;
-    esp_err_t hr = ct_prov_handle_json(body, total, &resp);
+    ct_prov_post_action_t post_action = CT_PROV_POST_NONE;
+    esp_err_t hr = ct_prov_handle_json_ex(body, total, &resp, &post_action);
     free(body);
 
     if (hr == ESP_ERR_INVALID_ARG) {
@@ -742,5 +864,10 @@ esp_err_t ct_prov_http_handle(httpd_req_t *req)
     }
     esp_err_t r = send_raw_json(req, resp);
     free(resp);
+    if (post_action == CT_PROV_POST_CLOSE_SESSION && wifi_softap_is_up()) {
+        if (!schedule_prov_close(600)) {
+            wifi_softap_close_bg();
+        }
+    }
     return r;
 }

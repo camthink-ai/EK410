@@ -307,6 +307,125 @@ def main():
           "CFG_SOFTAP_PASS_DEFAULT" in set_ap_fn and
           "strcmp(pass, CFG_SOFTAP_PASS_DEFAULT) == 0" in set_ap_fn)
 
+    # 21. BLE CT-Prov & cross-chain provisioning hardening
+    sta_apply_fn = fn_body(wifi_c, r"static\s+bool\s+sta_apply_and_wait\s*\(")
+    check("sta_apply_and_wait respects caller timeout and balances BLE coex",
+          "timeout_ms < 30000" not in sta_apply_fn and
+          "ct_prov_ble_client_connected()" in sta_apply_fn and
+          "s_wifiOpMux" in sta_apply_fn)
+    check("wifi_scan aborts on WIFI_STA_ABORT_BIT and balances BLE dwell",
+          "WIFI_STA_ABORT_BIT" in scan_fn and
+          "ESP_COEX_PREFER_BT" not in scan_fn and
+          "ble_win ? 1800" not in scan_fn and
+          "s_wifiOpMux" in scan_fn)
+    softap_open_fn = fn_body(wifi_c, r"void\s+wifi_softap_open\s*\(")
+    check("wifi_softap_open uses iterative BLE handoff and close paths clear ct_prov state",
+          "s_bleCloseForSoftap" in softap_open_fn and
+          "s_bleCloseForSoftap" in ble_close and
+          "ct_prov_on_prov_closed()" in ble_close and
+          "ct_prov_on_prov_closed()" in softap_close)
+    op_scan_fn = fn_body(ct_prov_c, r"static\s+char\s*\*op_scan\s*\(")
+    cfg_set_fn = fn_body(ct_prov_c, r"static\s+char\s*\*op_config_set\s*\(")
+    ct_http_fn = fn_body(ct_prov_c, r"esp_err_t\s+ct_prov_http_handle\s*\(")
+    check("ct_prov op_scan caches pages in PSRAM-preferred buffer",
+          "s_scanCache" in op_scan_fn and "heap_caps_malloc_prefer(" in op_scan_fn)
+    idx_val_wifi = cfg_set_fn.find("validate_wifi_section(")
+    idx_val_mqtt = cfg_set_fn.find("validate_mqtt_section(")
+    idx_app_wifi = cfg_set_fn.find("apply_wifi_section(")
+    check("ct_prov op_config_set validates all sections before mutating and avoids blocking rollback",
+          0 < idx_val_wifi < idx_app_wifi and
+          0 < idx_val_mqtt < idx_app_wifi and
+          "wifi_sta_try_connect(" not in cfg_set_fn and
+          "schedule_ble_close(" not in cfg_set_fn)
+    check("ct_prov_http_handle sends response before scheduling SoftAP close",
+          0 < ct_http_fn.find("send_raw_json(req, resp)") < ct_http_fn.find("schedule_prov_close("))
+    gatt_fn = fn_body(ct_ble_c, r"static\s+int\s+gatt_access\s*\(")
+    gap_fn = fn_body(ct_ble_c, r"static\s+int\s+gap_event\s*\(")
+    worker_fn = fn_body(ct_ble_c, r"static\s+void\s+worker_task\s*\(")
+    ble_stop_fn = fn_body(ct_ble_c, r"void\s+ct_prov_ble_stop\s*\(")
+    check("ct_prov_ble gatt_access allows D2C read and cancels post-close timer on write",
+          "attr_handle == s_d2c_handle" in gatt_fn and
+          "ble_cancel_post_close()" in gatt_fn and
+          "s_linkMux" in gatt_fn)
+    check("ct_prov_ble gap_event unblocks indicate on disconnect and terminates failed enc",
+          "xSemaphoreGive(s_ind_done)" in gap_fn and
+          "BLE_ERR_AUTH_FAIL" in gap_fn and
+          "ble_cancel_post_close()" in gap_fn and
+          "s_linkMux" in gap_fn)
+    check("ct_prov_ble worker_task uses ct_prov_handle_json_ex and closes after tx",
+          "ct_prov_handle_json_ex(" in worker_fn and
+          "ble_arm_post_close(" in worker_fn and
+          "s_linkMux" in worker_fn)
+    idx_drain = ble_stop_fn.find("xQueueReceive(s_job_q")
+    idx_wait_worker = ble_stop_fn.find("for (int i = 0; i < 200 && s_worker")
+    check("ct_prov_ble_stop drains jobs before waiting and start resets s_want_up on errors",
+          0 < idx_drain < idx_wait_worker and
+          "s_want_up = false;" in ble_start and
+          "ble_cancel_post_close()" in ble_stop_fn)
+    scan_http_fn = fn_body(http_c, r"static\s+esp_err_t\s+scan_wifi_handle\s*\(")
+    set_wifi_http_fn = fn_body(http_c, r"static\s+esp_err_t\s+set_wifi_param_handle\s*\(")
+    open_ble_http_fn = fn_body(http_c, r"static\s+esp_err_t\s+open_ble_handle\s*\(")
+    check("http/sleep/epd/mqtt cross-chain provisioning guards",
+          "wifi_scan_ap_t aps[" not in scan_http_fn and
+          "calloc(WIFI_SCAN_MAX" in scan_http_fn and
+          "plen < 8 || plen > 63" in set_wifi_http_fn and
+          "wifi_ble_prov_busy()" in open_ble_http_fn and
+          "!main_only && prov_window_busy()" in enter_fn and
+          "wifi_ble_prov_busy()" in fn_body(mqtt_c, r"void\s+mqtt_status_detail\s*\(") and
+          "wifi_ble_prov_busy()" in fn_body(epd_c, r"static\s+int\s+epd_commit_display_with\s*\("))
+    ble_enter_fn = fn_body(wifi_c, r"void\s+wifi_ble_prov_enter\s*\(")
+    check("wifi_ble_prov_enter refuses OTA and waits for active net fetch before wifi teardown",
+          "ota_busy()" in ble_enter_fn and
+          0 < ble_enter_fn.find("app_epd_wait_net_fetch_idle(") < ble_enter_fn.find("wifi_driver_teardown()"))
+    check("epd_url_frame and epd_proxy_download abort cleanly on BLE enter",
+          "net_fetch_aborted()" in url_frame_src and
+          "net_fetch_aborted()" in proxy_dl and
+          "wifi_ble_prov_busy()" in fn_body(epd_c, r"static\s+bool\s+net_fetch_aborted\s*\("))
+    check("wifi_scan uses default active scan time when BLE is enabled",
+          "sc.scan_time.active.min = 35" not in scan_fn)
+
+    # Option 3: deep-sleep sustained PAGE/MAIN hold -> direct BLE/SoftAP
+    main_c = read("main/main.c")
+    wake_hold_fn = fn_body(main_c, r"static\s+boot_wake_hold_t\s+boot_check_wake_hold\s*\(")
+    check("boot_check_wake_hold gates on deep-sleep, pull-ups, and BTN_HOLD_SHUTDOWN_MS",
+          "ESP_RST_DEEPSLEEP" in wake_hold_fn and
+          "BTN_HOLD_SHUTDOWN_MS" in wake_hold_fn and
+          "GPIO_PULLUP_ENABLE" in wake_hold_fn and
+          "esp_log_timestamp()" in wake_hold_fn and
+          "esp_timer_get_time()" not in wake_hold_fn and
+          "release_debounce_ms" in wake_hold_fn)
+    check("app_main runs wake hold check, ignores release, and arms hibernate resleep before clearing wake src",
+          0 < app_main_src.find("boot_check_wake_hold()") < app_main_src.find("last_frame_init()") < app_main_src.find("button_open()") and
+          "button_ignore_until_release()" in app_main_src and
+          0 < app_main_src.find("sleep_arm_hibernate_button_resleep()") < app_main_src.find("boot_clear_sleep_wake_intent("))
+    check("button_task suppresses gestures until wake hold is released",
+          "s_waitAllRelease" in btn_fn)
+    boot_prov_cb = fn_body(main_c, r"static\s+void\s+boot_direct_prov_cb\s*\(")
+    check("app_main defers direct wake provisioning past main_task exit",
+          "boot_schedule_direct_prov(" in app_main_src and
+          "wifi_ble_prov_open(" not in app_main_src and
+          "wifi_softap_open(" not in app_main_src and
+          "wifi_ble_prov_open_bg()" in boot_prov_cb and
+          "wifi_softap_open_bg()" in boot_prov_cb)
+    softap_abort_fn = fn_body(wifi_c, r"static\s+void\s+softap_open_abort\s*\(")
+    check("wifi_softap_open checks ota_busy and softap_open_abort restores STA and sleep window",
+          "ota_busy()" in softap_open_fn and
+          "wifi_sta_reconnect_saved(" in softap_abort_fn and
+          "sleep_on_prov_closed()" in softap_abort_fn)
+    idx_wait_nf = ble_enter_fn.find("app_epd_wait_net_fetch_idle(")
+    idx_softap_chk = ble_enter_fn.find("if (s_softapUp)")
+    check("wifi_ble_prov_enter net_fetch timeout does not call ble_enter_restore",
+          0 < idx_wait_nf < idx_softap_chk and
+          "ble_enter_restore(" not in ble_enter_fn[idx_wait_nf:idx_softap_chk])
+    arm_pc_fn = fn_body(ct_ble_c, r"static\s+void\s+ble_arm_post_close\s*\(")
+    check("ct_prov_ble creates s_postCloseTimer upfront instead of lazily",
+          "esp_timer_create(" in ble_start and
+          "s_postCloseTimer" in ble_start and
+          "esp_timer_create(" not in arm_pc_fn)
+    check("ct_prov op_scan clamps cursor offset and guards stale cache with generation",
+          "parsed > WIFI_SCAN_MAX" in op_scan_fn and
+          "s_scanCacheGen" in op_scan_fn)
+
     if failed:
         print("FAIL " + ", ".join(failed))
         print(f"RESULT: fail - {len(failed)}/{checks} firmware invariants broken")

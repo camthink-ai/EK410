@@ -111,7 +111,9 @@ static bool s_softapPaintedGuide; /* restore CamThink logo when SoftAP closes */
 static bool s_bleProvUp;
 static bool s_bleEntering; /* teardown→NimBLE in progress — lock LED to cyan */
 static bool s_bleProvClosing;
+static bool s_bleCloseForSoftap;
 static SemaphoreHandle_t s_provStateMu;
+static portMUX_TYPE s_wifiOpMux = portMUX_INITIALIZER_UNLOCKED;
 static int s_apClients;
 static int64_t s_apWindowStartUs;  /* SoftAP open time — PROV_WINDOW_MAX_MS cap */
 static int64_t s_bleWindowStartUs; /* BLE open time — PROV_WINDOW_MAX_MS cap */
@@ -121,6 +123,16 @@ static bool s_userConnectInFlight; /* suppress auto-reconnect during try */
 static bool s_inflightQuickRetry;  /* allow reconnect_timer during try */
 static volatile bool s_scanInFlight;
 static int s_inflightRetryCount;
+
+bool wifi_driver_is_up(void)
+{
+    return s_wifiDriverUp;
+}
+
+static bool wifi_connect_busy(void)
+{
+    return s_userConnectInFlight;
+}
 
 static void prov_state_lock(void)
 {
@@ -1294,7 +1306,14 @@ static bool sta_apply_and_wait(const char *ssid, const char *password, int timeo
         timeout_ms = STA_CONNECT_TIMEOUT_MS;
     }
 
+    portENTER_CRITICAL(&s_wifiOpMux);
+    if (s_userConnectInFlight || s_scanInFlight) {
+        portEXIT_CRITICAL(&s_wifiOpMux);
+        ESP_LOGW(TAG, "sta_apply_and_wait skipped — radio op busy");
+        return false;
+    }
     s_userConnectInFlight = true;
+    portEXIT_CRITICAL(&s_wifiOpMux);
     s_inflightRetryCount = 0;
     s_inflightQuickRetry = false;
     if (s_reconnectTimer) {
@@ -1306,7 +1325,9 @@ static bool sta_apply_and_wait(const char *ssid, const char *password, int timeo
     esp_err_t err = esp_wifi_set_mode(mode);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "set_mode failed: %s", esp_err_to_name(err));
+        portENTER_CRITICAL(&s_wifiOpMux);
         s_userConnectInFlight = false;
+        portEXIT_CRITICAL(&s_wifiOpMux);
         s_staState = WIFI_STA_IDLE;
         return false;
     }
@@ -1321,7 +1342,9 @@ static bool sta_apply_and_wait(const char *ssid, const char *password, int timeo
     err = esp_wifi_set_config(WIFI_IF_STA, &wc);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "sta set_config failed: %s", esp_err_to_name(err));
+        portENTER_CRITICAL(&s_wifiOpMux);
         s_userConnectInFlight = false;
+        portEXIT_CRITICAL(&s_wifiOpMux);
         s_staState = WIFI_STA_IDLE;
         return false;
     }
@@ -1330,7 +1353,9 @@ static bool sta_apply_and_wait(const char *ssid, const char *password, int timeo
         err = esp_wifi_start();
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "wifi_start failed: %s", esp_err_to_name(err));
+            portENTER_CRITICAL(&s_wifiOpMux);
             s_userConnectInFlight = false;
+            portEXIT_CRITICAL(&s_wifiOpMux);
             s_staState = WIFI_STA_IDLE;
             return false;
         }
@@ -1341,13 +1366,14 @@ static bool sta_apply_and_wait(const char *ssid, const char *password, int timeo
 #if CONFIG_BT_NIMBLE_ENABLED
     const bool ble_coex = s_bleProvUp || ct_prov_ble_is_up();
     if (ble_coex) {
-        if (timeout_ms < 30000) {
-            timeout_ms = 30000;
-        }
-        (void)esp_coex_preference_set(ESP_COEX_PREFER_WIFI);
+        const esp_coex_prefer_t pref =
+            ct_prov_ble_client_connected() ? ESP_COEX_PREFER_BALANCE : ESP_COEX_PREFER_WIFI;
+        (void)esp_coex_preference_set(pref);
         ct_prov_ble_rf_quiet();
         vTaskDelay(pdMS_TO_TICKS(100));
-        ESP_LOGI(TAG, "BLE coex: prefer Wi-Fi for associate ssid=%s", ssid);
+        ESP_LOGI(TAG, "BLE coex: %s for associate ssid=%s timeout=%dms",
+                 pref == ESP_COEX_PREFER_BALANCE ? "balance" : "prefer-wifi",
+                 ssid, timeout_ms);
     }
 #endif
     xEventGroupClearBits(s_wifiEvent, WIFI_STA_CONNECTED_BIT | WIFI_STA_FAIL_BIT | WIFI_STA_ABORT_BIT);
@@ -1359,7 +1385,9 @@ static bool sta_apply_and_wait(const char *ssid, const char *password, int timeo
     EventBits_t bits = xEventGroupWaitBits(s_wifiEvent,
                                            WIFI_STA_CONNECTED_BIT | WIFI_STA_ABORT_BIT,
                                            pdFALSE, pdFALSE, pdMS_TO_TICKS(timeout_ms));
+    portENTER_CRITICAL(&s_wifiOpMux);
     s_userConnectInFlight = false;
+    portEXIT_CRITICAL(&s_wifiOpMux);
     s_inflightQuickRetry = false;
     if (s_reconnectTimer) {
         esp_timer_stop(s_reconnectTimer);
@@ -1386,6 +1414,15 @@ static bool sta_apply_and_wait(const char *ssid, const char *password, int timeo
     }
 
     ESP_LOGW(TAG, "sta connect timeout/failed for ssid=%s", ssid);
+#if CONFIG_BT_NIMBLE_ENABLED
+    if (ble_coex) {
+        /* Keep radio free for BLE; wifi_ble_prov_close() reconnects from NVS. */
+        esp_wifi_disconnect();
+        s_staStarted = false;
+        s_staState = WIFI_STA_IDLE;
+        return false;
+    }
+#endif
     /* Do not keep retrying an unsaved candidate; restore NVS network if any. */
     wifiAttr_t saved;
     cfg_get_wifi_attr(&saved);
@@ -1610,7 +1647,7 @@ static void softap_open_abort(bool restart_mqtt)
 {
     s_softapOpening = false;
     /* set_mode(APSTA) may have succeeded before a later step failed. */
-    if (s_staStarted || config_has_wifi()) {
+    if (s_staStarted) {
         if (esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK) {
             if (!wifi_sta_is_connected() && config_has_wifi()) {
                 s_reconnectDelayMs = RECONNECT_MIN_MS;
@@ -1618,12 +1655,14 @@ static void softap_open_abort(bool restart_mqtt)
                 reconnect_arm();
             }
         }
+    } else if (config_has_wifi()) {
+        (void)wifi_sta_reconnect_saved(0);
     }
     wifi_led_apply_idle_state();
     if (restart_mqtt) {
         mqtt_start();
     }
-    sleep_kick();
+    sleep_on_prov_closed();
 }
 
 void wifi_softap_open(void)
@@ -1641,6 +1680,14 @@ void wifi_softap_open(void)
         prov_state_unlock();
         return;
     }
+    if (ota_busy()) {
+        ESP_LOGW(TAG, "SoftAP open refused — OTA in progress");
+        evtlog_event("WIFI", "SoftAP refused ota busy");
+        wifi_set_last_error("ota_busy");
+        led_pulse(LEDC_ERR_R, 1200);
+        prov_state_unlock();
+        return;
+    }
 
     if (s_bleEntering) {
         /* BLE teardown/bring-up owns the radio right now: queue the request;
@@ -1652,13 +1699,18 @@ void wifi_softap_open(void)
     }
 
     sleep_cancel(); /* provisioning must not be killed by sleep window */
-    /* SoftAP XOR BLE: stop NimBLE in-process, then open SoftAP. */
+    /* SoftAP XOR BLE: stop NimBLE in-process, then continue into SoftAP
+     * bring-up iteratively (avoids recursive re-entry on prov_worker stack). */
     if (s_bleProvUp || s_bleProvClosing || ct_prov_ble_is_up()) {
         ESP_LOGI(TAG, "SoftAP open — stop BLE then SoftAP");
-        cfg_softap_pending_set(true);
-        wifi_ble_prov_close(); /* may re-enter here to bring SoftAP up */
-        prov_state_unlock();
-        return;
+        cfg_softap_pending_set(false);
+        s_bleCloseForSoftap = true;
+        wifi_ble_prov_close();
+        s_bleCloseForSoftap = false;
+        if (s_softapUp || s_softapOpening || wifi_ble_prov_busy()) {
+            prov_state_unlock();
+            return;
+        }
     }
     led_set(LEDC_NET_R, LED_BLINK);
     s_softapOpening = true;
@@ -1782,6 +1834,7 @@ static void softap_close_internal(void)
     softap_cancel_mqtt_defer();
     s_softapClosing = true;
     s_softapUp = false;
+    ct_prov_on_prov_closed();
     s_apClients = 0;
 
     if (s_staStarted) {
@@ -1949,6 +2002,14 @@ void wifi_ble_prov_enter(void)
         prov_state_unlock();
         return;
     }
+    if (ota_busy()) {
+        ESP_LOGW(TAG, "BLE enter refused — OTA in progress");
+        evtlog_event("BLE", "enter refused ota busy");
+        wifi_set_last_error("ota_busy");
+        led_pulse(LEDC_ERR_R, 1200);
+        prov_state_unlock();
+        return;
+    }
 
     /* Lock cyan before teardown — STA_DISCONNECTED must not flash blue. */
     s_bleEntering = true;
@@ -1958,6 +2019,21 @@ void wifi_ble_prov_enter(void)
     cfg_softap_pending_set(false);
     cfg_ble_prov_boot_set(false);
     const bool was_softap = s_softapUp;
+    if (app_epd_net_fetch_busy()) {
+        ESP_LOGI(TAG, "BLE enter: waiting for active URL/proxy fetch to unwind");
+        if (!app_epd_wait_net_fetch_idle(8000)) {
+            ESP_LOGE(TAG, "BLE enter aborted — net fetch still busy");
+            evtlog_event("BLE", "enter aborted net fetch busy");
+            wifi_set_last_error("net_fetch_busy");
+            /* Nothing torn down yet — do not restart httpd/mqtt while TLS is active. */
+            s_bleEntering = false;
+            wifi_led_apply_idle_state();
+            led_pulse(LEDC_ERR_R, 1200);
+            sleep_on_prov_closed();
+            prov_state_unlock();
+            return;
+        }
+    }
     if (s_softapUp) {
         softap_close_internal();
     }
@@ -2077,6 +2153,7 @@ void wifi_ble_prov_close(void)
         }
         s_bleProvUp = false;
         ct_prov_ble_stop();
+        ct_prov_on_prov_closed();
         /* Do NOT esp_bt_controller_mem_release — PAGE may re-open BLE later. */
         /* NimBLE teardown often drops STA — wait before reading link state. */
         vTaskDelay(pdMS_TO_TICKS(500));
@@ -2112,6 +2189,12 @@ void wifi_ble_prov_close(void)
 
     s_wifiLeanBuffers = true;
     (void)wifi_driver_ensure();
+    if (s_bleCloseForSoftap) {
+        s_bleProvClosing = false;
+        evtlog_event("BLE", "exit → SoftAP handoff");
+        prov_state_unlock();
+        return;
+    }
     if (open_ap) {
         s_bleProvClosing = false;
         evtlog_event("BLE", "exit → SoftAP pending");
@@ -2225,12 +2308,23 @@ int wifi_scan(wifi_scan_ap_t *out, int max, char *errBuf, int errLen)
     }
 
     /* Pause auto-reconnect while we own the radio for a scan. */
+    portENTER_CRITICAL(&s_wifiOpMux);
+    if (s_scanInFlight || wifi_connect_busy()) {
+        portEXIT_CRITICAL(&s_wifiOpMux);
+        if (errBuf && errLen > 0) {
+            strlcpy(errBuf, "wifi busy", errLen);
+        }
+        return -1;
+    }
     s_scanInFlight = true;
+    portEXIT_CRITICAL(&s_wifiOpMux);
     if (s_reconnectTimer) {
         esp_timer_stop(s_reconnectTimer);
     }
     if (wifi_driver_ensure() != ESP_OK) {
+        portENTER_CRITICAL(&s_wifiOpMux);
         s_scanInFlight = false;
+        portEXIT_CRITICAL(&s_wifiOpMux);
         ESP_LOGE(TAG, "scan: wifi_init failed (heap %u int %u largest_int %u)",
                  (unsigned)esp_get_free_heap_size(),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -2247,7 +2341,9 @@ int wifi_scan(wifi_scan_ap_t *out, int max, char *errBuf, int errLen)
     wifi_mode_t want = s_softapUp ? WIFI_MODE_APSTA : WIFI_MODE_STA;
     esp_err_t err = esp_wifi_set_mode(want);
     if (err != ESP_OK) {
+        portENTER_CRITICAL(&s_wifiOpMux);
         s_scanInFlight = false;
+        portEXIT_CRITICAL(&s_wifiOpMux);
         if (errBuf && errLen > 0) {
             snprintf(errBuf, errLen, "set_mode: %s", esp_err_to_name(err));
         }
@@ -2259,7 +2355,9 @@ int wifi_scan(wifi_scan_ap_t *out, int max, char *errBuf, int errLen)
     if (!s_wifiStarted) {
         err = esp_wifi_start();
         if (err != ESP_OK) {
+            portENTER_CRITICAL(&s_wifiOpMux);
             s_scanInFlight = false;
+            portEXIT_CRITICAL(&s_wifiOpMux);
             if (errBuf && errLen > 0) {
                 snprintf(errBuf, errLen, "wifi_start: %s", esp_err_to_name(err));
             }
@@ -2287,23 +2385,45 @@ int wifi_scan(wifi_scan_ap_t *out, int max, char *errBuf, int errLen)
         sc.scan_time.active.min = 100;
         sc.scan_time.active.max = 300;
     } else {
-        /* BLE GATT must survive Rescan: keep dwell short; prefer BT airtime. */
-        sc.scan_time.active.min = 30;
-        sc.scan_time.active.max = 60;
+        if (!ct_prov_ble_is_up()) {
+            portENTER_CRITICAL(&s_wifiOpMux);
+            s_scanInFlight = false;
+            portEXIT_CRITICAL(&s_wifiOpMux);
+            if (errBuf && errLen > 0) {
+                strlcpy(errBuf, "scan aborted", errLen);
+            }
+            return -1;
+        }
+        /* Leave sc.scan_time.active at 0/0 (driver default) — ESP-IDF warns
+         * when custom active scan times are set while Bluetooth is enabled. */
     }
 
 #if CONFIG_BT_NIMBLE_ENABLED
     if (ble_win) {
-        /* Prefer BT so NeoLink's GATT link is not starved during Rescan. */
-        (void)esp_coex_preference_set(ESP_COEX_PREFER_BT);
+        /* Balance BT/Wi-Fi so channels 6–13 are not starved during Rescan. */
+        (void)esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
         wifi_ble_prov_touch();
     }
 #endif
 
-    xEventGroupClearBits(s_wifiEvent, WIFI_SCAN_DONE_BIT);
+    xEventGroupClearBits(s_wifiEvent, WIFI_SCAN_DONE_BIT | (ble_win ? WIFI_STA_ABORT_BIT : 0));
+#if CONFIG_BT_NIMBLE_ENABLED
+    if (ble_win && !ct_prov_ble_is_up()) {
+        portENTER_CRITICAL(&s_wifiOpMux);
+        s_scanInFlight = false;
+        portEXIT_CRITICAL(&s_wifiOpMux);
+        (void)esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
+        if (errBuf && errLen > 0) {
+            strlcpy(errBuf, "scan aborted", errLen);
+        }
+        return -1;
+    }
+#endif
     err = esp_wifi_scan_start(&sc, false); /* async */
     if (err != ESP_OK) {
+        portENTER_CRITICAL(&s_wifiOpMux);
         s_scanInFlight = false;
+        portEXIT_CRITICAL(&s_wifiOpMux);
         if (errBuf && errLen > 0) {
             snprintf(errBuf, errLen, "scan: %s", esp_err_to_name(err));
         }
@@ -2321,23 +2441,42 @@ int wifi_scan(wifi_scan_ap_t *out, int max, char *errBuf, int errLen)
 
     {
         /* Slice the wait so idle timer / GATT keep alive during Rescan. */
-        const int wait_ms = ble_win ? 1800 : 12000;
+        const int wait_ms = ble_win ? 5000 : 12000;
         const int slice_ms = ble_win ? 200 : wait_ms;
+        const EventBits_t wait_bits = WIFI_SCAN_DONE_BIT | (ble_win ? WIFI_STA_ABORT_BIT : 0);
         int waited = 0;
         EventBits_t sb = 0;
         while (waited < wait_ms) {
-            sb = xEventGroupWaitBits(s_wifiEvent, WIFI_SCAN_DONE_BIT, pdTRUE, pdFALSE,
+            sb = xEventGroupWaitBits(s_wifiEvent, wait_bits, pdTRUE, pdFALSE,
                                      pdMS_TO_TICKS(slice_ms));
-            if (sb & WIFI_SCAN_DONE_BIT) {
+            if (sb & (WIFI_SCAN_DONE_BIT | (ble_win ? WIFI_STA_ABORT_BIT : 0))) {
                 break;
             }
             waited += slice_ms;
 #if CONFIG_BT_NIMBLE_ENABLED
             if (ble_win) {
                 wifi_ble_prov_touch();
+                if (!ct_prov_ble_is_up()) {
+                    sb |= WIFI_STA_ABORT_BIT;
+                    break;
+                }
             }
 #endif
         }
+#if CONFIG_BT_NIMBLE_ENABLED
+        if ((sb & WIFI_STA_ABORT_BIT) || (ble_win && !ct_prov_ble_is_up())) {
+            ESP_LOGW(TAG, "scan aborted (BLE closing)");
+            esp_wifi_scan_stop();
+            (void)esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
+            portENTER_CRITICAL(&s_wifiOpMux);
+            s_scanInFlight = false;
+            portEXIT_CRITICAL(&s_wifiOpMux);
+            if (errBuf && errLen > 0) {
+                strlcpy(errBuf, "scan aborted", errLen);
+            }
+            return -1;
+        }
+#endif
         if (!(sb & WIFI_SCAN_DONE_BIT)) {
             ESP_LOGW(TAG, "scan wait timeout (%d ms) — stop", wait_ms);
             esp_wifi_scan_stop();
@@ -2350,13 +2489,24 @@ int wifi_scan(wifi_scan_ap_t *out, int max, char *errBuf, int errLen)
         (void)esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
         /* Scan often drops the phone link; restart adv so NeoLink can rebind. */
         ct_prov_ble_rf_restore();
+        if (!ct_prov_ble_is_up()) {
+            portENTER_CRITICAL(&s_wifiOpMux);
+            s_scanInFlight = false;
+            portEXIT_CRITICAL(&s_wifiOpMux);
+            if (errBuf && errLen > 0) {
+                strlcpy(errBuf, "scan aborted", errLen);
+            }
+            return -1;
+        }
     }
 #endif
 
     uint16_t ap_num = 0;
     esp_wifi_scan_get_ap_num(&ap_num);
     if (ap_num == 0) {
+        portENTER_CRITICAL(&s_wifiOpMux);
         s_scanInFlight = false;
+        portEXIT_CRITICAL(&s_wifiOpMux);
         if (!ble_win && s_staStarted && !wifi_sta_is_connected()) {
             reconnect_arm();
         }
@@ -2369,7 +2519,9 @@ int wifi_scan(wifi_scan_ap_t *out, int max, char *errBuf, int errLen)
     wifi_ap_record_t *recs = calloc(ap_num, sizeof(*recs));
     if (!recs) {
         esp_wifi_clear_ap_list();
+        portENTER_CRITICAL(&s_wifiOpMux);
         s_scanInFlight = false;
+        portEXIT_CRITICAL(&s_wifiOpMux);
         if (errBuf && errLen > 0) {
             strlcpy(errBuf, "oom", errLen);
         }
@@ -2381,7 +2533,9 @@ int wifi_scan(wifi_scan_ap_t *out, int max, char *errBuf, int errLen)
     err = esp_wifi_scan_get_ap_records(&ap_num, recs);
     if (err != ESP_OK) {
         free(recs);
+        portENTER_CRITICAL(&s_wifiOpMux);
         s_scanInFlight = false;
+        portEXIT_CRITICAL(&s_wifiOpMux);
         if (errBuf && errLen > 0) {
             snprintf(errBuf, errLen, "records: %s", esp_err_to_name(err));
         }
@@ -2445,7 +2599,9 @@ int wifi_scan(wifi_scan_ap_t *out, int max, char *errBuf, int errLen)
         }
     }
 
+    portENTER_CRITICAL(&s_wifiOpMux);
     s_scanInFlight = false;
+    portEXIT_CRITICAL(&s_wifiOpMux);
     /* Never arm STA reconnect during BLE prov — it steals RF from GATT/adv. */
     if (!ble_win && s_staStarted && !wifi_sta_is_connected()) {
         reconnect_arm();

@@ -8,7 +8,7 @@
 
 [![Platform](https://img.shields.io/badge/platform-ESP32--C61-blue)]()
 [![ESP-IDF](https://img.shields.io/badge/ESP--IDF-5.5-orange)]()
-[![Version](https://img.shields.io/badge/version-1.3.18-blue)](VERSION)
+[![Version](https://img.shields.io/badge/version-1.3.19-blue)](VERSION)
 [![License](https://img.shields.io/badge/license-Dual--License-red)](LICENSE)
 
 **CamThink** 7.09″ Spectra 6 电子墨水屏固件。
@@ -20,7 +20,7 @@
 | **产品** | EK410 · CamThink 电子墨水屏 |
 | **主控** | ESP32-C61HR2 · 16MB Flash · 2MB PSRAM |
 | **面板** | Spectra 6 · 逻辑 1600×1200（网页亦可 1200×1600）· 六色 |
-| **固件** | [`VERSION`](VERSION) → **1.3.18** |
+| **固件** | [`VERSION`](VERSION) → **1.3.19** |
 | **平台** | [NeoMind](https://wiki.camthink.ai) · 设备类型 `ek410_Eink` |
 | **源码** | [github.com/camthink-ai/EK410](https://github.com/camthink-ai/EK410) |
 
@@ -73,7 +73,7 @@ MQTT / 唤醒 URL 仍走设备侧 `displayUrl`（固件逻辑坐标仍为横屏�
 | **PAGE** 长按约 2.5s | 进入 / 退出 BLE CT-Prov · 青 |
 | **MAIN+PAGE** 按住约 2.5s 松手 | 关机（深睡；**仅 MAIN** 可唤醒） |
 | **MAIN+PAGE** 按住 ≥ 约 6s | 恢复出厂（覆盖关机；保留 device id） |
-| 深睡 **MAIN** / **PAGE** / 定时器 | 只唤醒并重新联网 — **不会**自动开 SoftAP 或 BLE |
+| 深睡 **MAIN** / **PAGE** / 定时器 | 短按 / 定时唤醒仅重新联网；持续长按 **PAGE** ≥ 2.5s 直进 BLE CT-Prov，持续长按 **MAIN** ≥ 2.5s 直进 SoftAP |
 | 硬件 **RESET** | 退出 SoftAP/BLE handoff · 恢复上次画面 |
 | 芯片 **BOOT**（IO9） | 开机约 50 ms 时读到低电平则恢复出厂（检修用）。IO9 是启动模式选择脚：复位全程按住会进入 ROM 下载模式 |
 
@@ -150,12 +150,12 @@ EK410/
 | [`VERSION`](VERSION) | 权威版本号 |
 | [`main/version.h`](main/version.h) | 固件内嵌 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 发布说明 |
-| Git tag | `v1.3.18` |
+| Git tag | `v1.3.19` |
 
 ```bash
 python3 tools/bump_version.py --check
-python3 tools/bump_version.py 1.3.18
-git tag -a v1.3.18 -m "EK410 v1.3.18"
+python3 tools/bump_version.py 1.3.19
+git tag -a v1.3.19 -m "EK410 v1.3.19"
 ```
 
 ---

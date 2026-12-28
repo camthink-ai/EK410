@@ -39,6 +39,31 @@ void ct_prov_softap_ssid(char *buf, int buflen);
 void ct_prov_ble_name(char *buf, int buflen);
 
 /**
+ * Post-response lifecycle hint returned by ct_prov_handle_json_ex().
+ * Transports (HTTP / BLE worker) MUST send the response BEFORE acting on it.
+ */
+typedef enum {
+    CT_PROV_POST_NONE = 0,
+    CT_PROV_POST_CLOSE_SESSION,      /* session.close: close BLE or SoftAP after tx */
+    CT_PROV_POST_WIFI_SAVED,         /* BLE: wifi stored without mqtt */
+    CT_PROV_POST_MQTT_SAVED,         /* BLE: enabled mqtt stored without wifi */
+    CT_PROV_POST_PROVISION_COMPLETE, /* BLE: wifi + enabled mqtt stored together */
+} ct_prov_post_action_t;
+
+/**
+ * Process one CT-Prov JSON request body (no BOM).
+ * @param body       UTF-8 JSON request (not necessarily NUL-terminated if len set)
+ * @param len        byte length of body
+ * @param out_json   malloc'd response JSON on success / BUSY; caller frees
+ * @param out_action optional post-response lifecycle hint (may be NULL)
+ */
+esp_err_t ct_prov_handle_json_ex(const char *body, int len, char **out_json,
+                                 ct_prov_post_action_t *out_action);
+
+/** Release cached scan pages and stop any pending close timer on prov exit. */
+void ct_prov_on_prov_closed(void);
+
+/**
  * Process one CT-Prov JSON request body (no BOM).
  * @param body UTF-8 JSON request (not necessarily NUL-terminated if len set)
  * @param len  byte length of body

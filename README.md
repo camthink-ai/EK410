@@ -8,7 +8,7 @@
 
 [![Platform](https://img.shields.io/badge/platform-ESP32--C61-blue)]()
 [![ESP-IDF](https://img.shields.io/badge/ESP--IDF-5.5-orange)]()
-[![Version](https://img.shields.io/badge/version-1.3.18-blue)](VERSION)
+[![Version](https://img.shields.io/badge/version-1.3.19-blue)](VERSION)
 [![License](https://img.shields.io/badge/license-Dual--License-red)](LICENSE)
 
 **CamThink** 7.09″ Spectra 6 e-ink display firmware.
@@ -20,7 +20,7 @@
 | **Product** | EK410 · CamThink E-Ink Display |
 | **SoC** | ESP32-C61HR2 · 16MB flash · 2MB PSRAM |
 | **Panel** | E Ink Spectra 6 · logical 1600×1200 (web also 1200×1600) · 6 colors |
-| **Firmware** | [`VERSION`](VERSION) → **1.3.18** |
+| **Firmware** | [`VERSION`](VERSION) → **1.3.19** |
 | **Platform** | [NeoMind](https://wiki.camthink.ai) · device type `ek410_Eink` |
 | **Source** | [github.com/camthink-ai/EK410](https://github.com/camthink-ai/EK410) |
 
@@ -73,7 +73,7 @@ MQTT / wake URL still use on-device `displayUrl` (landscape logical coordinates)
 | **PAGE** hold ~2.5s | Enter / exit BLE CT-Prov · cyan |
 | **MAIN+PAGE** hold ~2.5s then release | Power off (deep sleep; **MAIN** wake only) |
 | **MAIN+PAGE** hold ≥ ~6s | Factory reset (overrides power-off; device id preserved) |
-| Deep sleep **MAIN** / **PAGE** / timer | Wake and reconnect only — **does not** auto-open SoftAP or BLE |
+| Deep sleep **MAIN** / **PAGE** / timer | Short press / timer wakes and reconnects only; sustained **PAGE** hold ≥ 2.5s enters BLE CT-Prov directly; sustained **MAIN** hold ≥ 2.5s enters SoftAP directly |
 | Hardware **RESET** | Exit SoftAP/BLE handoff · restore last frame |
 | Chip **BOOT** (IO9) | Factory reset when it reads low ~50 ms after boot (service function). IO9 is the boot-mode strap: holding it across reset enters the ROM download mode instead |
 
@@ -150,12 +150,12 @@ EK410/
 | [`VERSION`](VERSION) | Canonical SemVer |
 | [`main/version.h`](main/version.h) | Embedded string |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release notes |
-| Git tag | `v1.3.18` |
+| Git tag | `v1.3.19` |
 
 ```bash
 python3 tools/bump_version.py --check
-python3 tools/bump_version.py 1.3.18
-git tag -a v1.3.18 -m "EK410 v1.3.18"
+python3 tools/bump_version.py 1.3.19
+git tag -a v1.3.19 -m "EK410 v1.3.19"
 ```
 
 ---
