@@ -11,6 +11,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versioning follo
 ## [Unreleased]
 
 
+## [1.3.20] — 2026-12-31
+
+### Changed
+
+- **Unified 8MB Flash configuration (`sdkconfig.defaults`, `partitions.csv`, `tools/flash_release.sh`, `tools/gpio_scan/sdkconfig.defaults`).**
+  - Switched `CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y` to `CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y` so a single firmware image works on production **8MB (N8)** mainboards, **16MB (N16)** mainboards, and OTA upgrades from fielded 16MB devices (whose local bootloader still governs physical flash size).
+  - Resized `partitions.csv` to fit strictly within `0x800000` (8MB): `ota_0` @ `0x20000` (`0x370000`), `ota_1` @ `0x390000` (`0x370000`), `lastfrm` @ `0x700000` (`0x0F0000`), `evtlog` @ `0x7F0000` (`0x010000`).
+  - Updated `tools/flash_release.sh` to `--flash_size 8MB` with `ota_1` mirror at `0x390000`. **Factory flashing note:** when migrating from the old 16MB layout, perform a full 4-file flash (`bootloader.bin`, `partition-table.bin`, `ota_data_initial.bin`, `ek410.bin`); do not resume past old bootloader/partition-table images.
+- **Removed unused 960 KB `FRAME_TEST` dead code (`main/frame_data.h`, `main/app_epd.h`, `main/app_epd.c`).**
+  - Dropped the unreferenced `FRAME_TEST[960000]` array and `app_epd_test_frame_async()`, freeing ~960 KB per image while keeping `-Og` (`CONFIG_COMPILER_OPTIMIZATION_DEBUG=y`) untouched (>1 MB / >30% free headroom per 8MB OTA slot).
+
+### Fixed
+
+- **Fixed early-boot flash-size probe panic on 8MB (N8) production boards.**
+  - Previously, `v1.3.18` / `v1.3.19` carried a 16MB image header and partitions past `0x800000`, causing `ESP_ERR_FLASH_SIZE_NOT_MATCH` (`Detected size(8192k) smaller than the size in the binary image header(16384k)`) and an assert reboot loop before `app_main()` / `AT+PING` CLI started.
+
+#### 中文
+
+- **统一 8MB Flash 配置（兼容 N8 / N16 主板）**
+  - `sdkconfig.defaults` 由 `CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y` 改为 `CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y`；单一固件包同时支持正式量产 **8MB（N8）** 主板、早期 **16MB（N16）** 主板，以及已出厂 16MB 旧设备的 OTA 升级（旧机容量由本地 `bootloader.bin` 决定）。
+  - `partitions.csv` 调整为精确 8MB（`0x800000`）布局：`ota_0` `0x20000`（`0x370000`）、`ota_1` `0x390000`（`0x370000`）、`lastfrm` `0x700000`（`0x0F0000`）、`evtlog` `0x7F0000`（`0x010000`）。
+  - `tools/flash_release.sh` 同步改为 `--flash_size 8MB` 且 `ota_1` 镜像地址改为 `0x390000`。**产线烧录注意**：须全量烧录新包的 4 个文件，不可用断点续烧跳过旧版 `bootloader.bin` / `partition-table.bin`。
+- **移除未使用的 960 KB `FRAME_TEST` 死代码（`main/frame_data.h`、`main/app_epd.h`、`main/app_epd.c`）**
+  - 保留 `-Og` 编译优化等级不变，固件体积减少约 960 KB，每个 8MB OTA 槽余量超过 1 MB（>30%）。
+- **修复 8MB（N8）量产主板开机断言重启问题**
+  - 修复此前 16MB 镜像头在 N8 主板上触发 `ESP_ERR_FLASH_SIZE_NOT_MATCH` 导致卡死在身份绑定（`AT+PING` 无响应）的故障。
+
+
 ## [1.3.19] — 2026-12-28
 
 ### Added

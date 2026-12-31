@@ -33,7 +33,6 @@
 #include "pindefine.h"
 #include "status.h"
 #include "font_latin.h"
-#include "frame_data.h"
 #include "board_ioext.h"
 #include "splash.h"
 #include "img_decode.h"
@@ -489,20 +488,6 @@ static void render_task(void *arg)
                 }
             }
             break;
-        case 7: {
-            /* embedded test frame: stream flash -> panel */
-            if (epd_upload_start() == 0) {
-                last_frame_capture_begin("testframe");
-                for (unsigned long off = 0; off < 960000;) {
-                    int n = (960000 - off) > CHUNK_SIZE ? CHUNK_SIZE : (int)(960000 - off);
-                    memcpy(s_chunk, FRAME_TEST + off, n);
-                    epd_upload_write(s_chunk, n);
-                    off += n;
-                }
-                epd_upload_finish();
-            }
-            break;
-        }
         case 8:
             ESP_LOGI(TAG, "render: default splash");
             splash_show_default();
@@ -928,20 +913,6 @@ int app_epd_setup_screen_async(const char *ssid)
     rc = queue_render_owned(msg, pdMS_TO_TICKS(3000));
     if (rc == 0) {
         app_epd_note_system_frame();
-    }
-    return rc;
-}
-
-int app_epd_test_frame_async(void)
-{
-    render_msg_t *msg = alloc_render_msg(7);
-    if (!msg) {
-        return -1;
-    }
-    msg->persist_frame = true;
-    int rc = queue_render_owned(msg, 0);
-    if (rc == 0) {
-        app_epd_note_user_content();
     }
     return rc;
 }

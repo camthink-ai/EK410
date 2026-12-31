@@ -127,9 +127,6 @@ void app_epd_note_user_content(void);
 void app_epd_note_system_frame(void);
 bool app_epd_has_user_content(void);
 
-/* Queue the embedded flash test frame (frame_data.h). */
-int app_epd_test_frame_async(void);
-
 /* Queue a full-panel color fill. mqtt_ack_cmd: see app_epd_render_async. */
 int app_epd_fill_async(unsigned char color_code, const char *mqtt_ack_cmd);
 

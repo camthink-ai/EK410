@@ -426,6 +426,52 @@ def main():
           "parsed > WIFI_SCAN_MAX" in op_scan_fn and
           "s_scanCacheGen" in op_scan_fn)
 
+    # Unified 8MB Flash (N8/N16) layout and dead 960KB FRAME_TEST removal
+    sdk_def = read("sdkconfig.defaults")
+    part_csv = read("partitions.csv")
+    flash_sh = read("tools/flash_release.sh")
+    gpio_sdk_def = read("tools/gpio_scan/sdkconfig.defaults")
+    check("sdkconfig.defaults targets unified 8MB flash",
+          "CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y" in sdk_def and
+          "CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y" not in sdk_def and
+          "CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y" in gpio_sdk_def and
+          "CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y" not in gpio_sdk_def)
+    parts = {}
+    for line in part_csv.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        cols = [c.strip() for c in s.split(",")]
+        if len(cols) >= 5 and cols[3] and cols[4]:
+            parts[cols[0]] = (int(cols[3], 0), int(cols[4], 0))
+    expected_parts = {
+        "ota_0": (0x20000, 0x370000),
+        "ota_1": (0x390000, 0x370000),
+        "lastfrm": (0x700000, 0x0F0000),
+        "evtlog": (0x7F0000, 0x010000),
+    }
+    ordered = sorted(parts.items(), key=lambda kv: kv[1][0])
+    non_overlap = all(
+        ordered[i][1][0] + ordered[i][1][1] <= ordered[i + 1][1][0]
+        for i in range(len(ordered) - 1)
+    )
+    fits_8mb = all(off + sz <= 0x800000 for off, sz in parts.values())
+    check("partitions.csv fits 8MB non-overlapping with exact OTA/lastfrm/evtlog layout",
+          all(parts.get(k) == v for k, v in expected_parts.items()) and
+          parts["lastfrm"][1] >= 256 + 960000 and
+          non_overlap and fits_8mb)
+    check("tools/flash_release.sh uses 8MB flash size and ota_1 mirror at 0x390000",
+          "--flash_size 8MB" in flash_sh and
+          "0x390000" in flash_sh and
+          "16MB" not in flash_sh and
+          "0x420000" not in flash_sh)
+    check("unused 960KB FRAME_TEST dead code is removed",
+          not os.path.exists(os.path.join(ROOT, "main/frame_data.h")) and
+          "FRAME_TEST" not in epd_c and
+          "frame_data.h" not in epd_c and
+          "app_epd_test_frame_async" not in epd_c and
+          "app_epd_test_frame_async" not in read("main/app_epd.h"))
+
     if failed:
         print("FAIL " + ", ".join(failed))
         print(f"RESULT: fail - {len(failed)}/{checks} firmware invariants broken")

@@ -7,7 +7,7 @@ Full product hardware guide (specs, keys, LED, panel): [CamThink Wiki](https://w
 | Item | Value |
 |------|--------|
 | Product | **EK410** · CamThink 7.09″ E-Ink Display |
-| MCU | ESP32-C61HR2 · 16MB flash · 2MB PSRAM · CH340 USB-UART |
+| MCU | ESP32-C61HR2 · 8MB flash (N8/N16 compatible) · 2MB PSRAM · CH340 USB-UART |
 | Panel | E Ink Spectra 6 · 1600×1200 logical · dual IC · 6 colors |
 | Frame | 960000 bytes (CS0 + CS1 halves) · 4bpp · 2 px/byte |
 | Colors | Black `0` White `1` Yellow `2` Red `3` Blue `5` Green `6` |

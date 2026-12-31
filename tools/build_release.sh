@@ -29,7 +29,7 @@ rm -f build/sdkconfig build/sdkconfig.old
 idf.py set-target esp32c61
 idf.py build
 echo "==> Effective configuration (build/sdkconfig)"
-grep -E '^CONFIG_(COMPILER_OPTIMIZATION_DEBUG|ESP_SYSTEM_EVENT_TASK_STACK_SIZE|BOOTLOADER_APP_ROLLBACK_ENABLE|SPIRAM_MALLOC_ALWAYSINTERNAL)=' build/sdkconfig || true
+grep -E '^CONFIG_(ESPTOOLPY_FLASHSIZE_8MB|COMPILER_OPTIMIZATION_DEBUG|ESP_SYSTEM_EVENT_TASK_STACK_SIZE|BOOTLOADER_APP_ROLLBACK_ENABLE|SPIRAM_MALLOC_ALWAYSINTERNAL)=' build/sdkconfig || true
 cp -f build/ek410.bin "$DIST/ek410.bin"
 cp -f build/bootloader/bootloader.bin "$DIST/bootloader.bin"
 cp -f build/partition_table/partition-table.bin "$DIST/partition-table.bin"

@@ -27,7 +27,7 @@ FreeRTOS 任务栈、httpd worker、Wi‑Fi 部分缓冲、lwIP/DNS semaphore、
 |------|----------|--------|
 | Internal SRAM | 启动日志常见 **~114KiB + ~11KiB** 动态区 | 任务栈、DMA 敏感、Wi‑Fi/部分驱动、小对象 |
 | PSRAM | **2MB** @ 80MHz | `CONFIG_SPIRAM_USE_MALLOC`；≥1KB 优先外置（`ALWAYSINTERNAL=1024`） |
-| Flash | 16MB；SPA gzip 嵌入 rodata | 首页线传约 **63–66KB** gzip（原 HTML ~230KB） |
+| Flash | 8MB（兼容 N8/N16）；SPA gzip 嵌入 rodata | 首页线传约 **63–66KB** gzip（原 HTML ~230KB） |
 
 关键度量（串口常打）：
 
